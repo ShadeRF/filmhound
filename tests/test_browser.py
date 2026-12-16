@@ -699,3 +699,28 @@ def test_actors_explain_they_need_a_sync(page):
         assert "No missing films from actors you collect." in page.locator("#listBody").inner_text()
     finally:
         db.set_meta("gaps", keep)
+
+
+def test_all_picks_never_shows_a_title_twice_when_the_order_changes_between_pages(page):
+    """Hiding or rating re-scores everything a little later. If that reorders the picks while you scroll,
+    the next page starts at a different point in the list: titles already on screen mustn't show again."""
+    import json
+    first = json.loads(page.request.get(page.base + "api/recs?media=movie&limit=1").text())["items"][0]
+
+    def pick(n):
+        return {**first, "key": 9000 + n, "tmdb_id": 9000 + n, "title": f"Pick {n}"}
+
+    def recs(route):
+        offset = int(dict(x.split("=", 1) for x in route.request.url.split("?", 1)[1].split("&")).get("offset", 0))
+        # the first page is 0-59; by the time the second is asked for, two titles have moved down past it
+        nums = range(60) if offset == 0 else [58, 59] + list(range(60, 118))
+        route.fulfill(content_type="application/json", body=json.dumps({"total": 120, "items": [pick(n) for n in nums]}))
+    page.route("**/api/recs?*", recs)
+    go(page, "picks")
+    assert page.locator("#grid .card[data-key]").count() == 60
+    page.evaluate("load(false)")
+    settle(page)
+    keys = page.eval_on_selector_all("#grid .card[data-key]", "els => els.map(e => e.dataset.key)")
+    assert len(keys) == len(set(keys)), "a title shows twice"
+    assert len(keys) == 118
+    assert page.evaluate("offset") == 120, "the next page should carry on where the server's list left off"

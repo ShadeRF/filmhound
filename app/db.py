@@ -362,7 +362,7 @@ def recs_map(media):
 def _recs(media=None):
     where = "" if media is None else ("WHERE tmdb_id < 0" if media == "tv" else "WHERE tmdb_id > 0")
     out = []
-    for r in conn().execute(f"SELECT tmdb_id, data FROM recs {where} ORDER BY score DESC"):
+    for r in conn().execute(f"SELECT tmdb_id, data FROM recs {where} ORDER BY score DESC, tmdb_id"):
         d = json.loads(r["data"])
         d.setdefault("key", r["tmdb_id"])
         d.setdefault("media", "tv" if r["tmdb_id"] < 0 else "movie")
@@ -409,7 +409,7 @@ def replace_libpicks(rows, media):
 def libpicks(media):
     where = "WHERE tmdb_id < 0" if media == "tv" else "WHERE tmdb_id > 0"
     return list(cached(("libpicks", media), lambda: [json.loads(r["data"]) for r in
-                                                     conn().execute(f"SELECT data FROM libpicks {where} ORDER BY score DESC")]))
+                                                     conn().execute(f"SELECT data FROM libpicks {where} ORDER BY score DESC, tmdb_id")]))
 
 
 # ---------- watchlist & "don't learn from" ----------

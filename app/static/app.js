@@ -222,19 +222,24 @@ let loading = false, loadSeq = 0, moreCursor = "", moreDone = false, moreSeen = 
 const phase1 = () => items.filter(x => !x.source);
 async function load(reset) {
   if (reset) { offset = 0; items = []; moreCursor = ""; moreDone = false; moreSeen = new Set(); window.scrollTo(0, 0); }
-  else if (loading || (phase1().length >= total && (moreDone || view !== "picks"))) return;
+  else if (loading || (offset >= total && (moreDone || view !== "picks"))) return;
   const seq = ++loadSeq; loading = true;
   $("loadingMore").style.display = reset ? "none" : "block";
   try {
-    if (reset || phase1().length < total) {
+    // offset counts how far into the server's list we've read; it can differ from what's on screen
+    if (reset || offset < total) {
       const p = params(); p.set("offset", offset); p.set("limit", 60);
       const r = await api(`/api/${view === "library" ? "library" : "recs"}?` + p);
       if (seq !== loadSeq) return;            // a newer filter change superseded this one
       total = r.total;
       if (r.all != null) libAll = r.all;
+      offset += r.items.length;
       if (reset || !items.length) { items = r.items; render(); }
-      else { items = items.concat(r.items); $("grid").insertAdjacentHTML("beforeend", r.items.map(card).join("")); updateCount(); }
-      offset = phase1().length;
+      else {
+        // a re-score after a hide or rating can reorder the list between pages: never show a title twice
+        const shown = new Set(items.map(x => x.key)), fresh = r.items.filter(x => !shown.has(x.key));
+        items = items.concat(fresh); $("grid").insertAdjacentHTML("beforeend", fresh.map(card).join("")); updateCount();
+      }
     } else {
       // scored picks exhausted: keep going with the endless taste feed
       const known = new Set(items.map(x => x.key));
@@ -417,12 +422,12 @@ async function quickHide(key, el) {
   try {
     await api("/api/feedback", { method: "POST", body: JSON.stringify({ tmdb_id: r.tmdb_id, media: r.media, action: "dismissed", title: r.title }) });
   } catch (e) { toast(e.message); return; }
-  if (idx >= 0) { items.splice(idx, 1); if (!r.source) total--; updateCount(); }
+  if (idx >= 0) { items.splice(idx, 1); if (!r.source) { total--; offset = Math.max(0, offset - 1); } updateCount(); }
   document.querySelectorAll(`.card[data-key="${key}"]`).forEach(x => x.remove());
   pruneEmptyGroups();
   toast(`Not interested in ${r.title}`, { label: "Undo", fn: async () => {
     await api("/api/feedback/" + key, { method: "DELETE" });
-    if (idx >= 0) { items.splice(idx, 0, r); if (!r.source) total++; render(); } else refreshView();
+    if (idx >= 0) { items.splice(idx, 0, r); if (!r.source) { total++; offset++; } render(); } else refreshView();
   } });
 }
 
@@ -610,7 +615,7 @@ async function markSeen(rating) {
     const idx = items.indexOf(r);
     removeCurrent();
     toast(rating ? `Rated ${r.title} ${starText(rating)}${where}` : `Got it, you've seen ${r.title}`,
-      r.owned ? null : { label: "Undo", fn: async () => { await api("/api/feedback/" + r.key, { method: "DELETE" }); if (idx >= 0) { items.splice(idx, 0, r); if (!r.source) total++; render(); } } });
+      r.owned ? null : { label: "Undo", fn: async () => { await api("/api/feedback/" + r.key, { method: "DELETE" }); if (idx >= 0) { items.splice(idx, 0, r); if (!r.source) { total++; offset++; } render(); } } });
   } catch (e) { toast(e.message); }
 }
 function closeDrawer() { $("drawer").classList.remove("on"); $("scrim").classList.remove("on"); current = null; }
@@ -628,7 +633,7 @@ function removeCurrent() {
   // after acting on a title, close the panel and fade the card out, so it's clear what happened
   const r = current; if (!r) return;
   const i = items.indexOf(r);
-  if (i >= 0) { items.splice(i, 1); if (!r.source) total--; updateCount(); }
+  if (i >= 0) { items.splice(i, 1); if (!r.source) { total--; offset = Math.max(0, offset - 1); } updateCount(); }
   navList = navList.filter(k => k !== r.key);
   closeDrawer();
   document.querySelectorAll(`.card[data-key="${r.key}"]`).forEach(x => { x.classList.add("leaving"); setTimeout(() => { x.remove(); pruneEmptyGroups(); }, 350); });
@@ -647,7 +652,7 @@ async function fb(action) {
     await api("/api/feedback", { method: "POST", body: JSON.stringify({ tmdb_id: r.tmdb_id, media: r.media, action, title: r.title }) });
     const idx = items.indexOf(r);
     removeCurrent();
-    toast(`Not interested in ${r.title}`, { label: "Undo", fn: async () => { await api("/api/feedback/" + r.key, { method: "DELETE" }); if (idx >= 0) { items.splice(idx, 0, r); if (!r.source) total++; render(); } } });
+    toast(`Not interested in ${r.title}`, { label: "Undo", fn: async () => { await api("/api/feedback/" + r.key, { method: "DELETE" }); if (idx >= 0) { items.splice(idx, 0, r); if (!r.source) { total++; offset++; } render(); } } });
   } catch (e) { toast(e.message); }
 }
 async function requestIt() {

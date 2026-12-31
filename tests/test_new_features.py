@@ -137,3 +137,10 @@ def test_secrets_stay_out_of_alert_and_plex_home_errors():
         except APIError as e:
             assert "private-topic" not in str(e) and e.__cause__ is None
     assert "1234" not in security.redact("POST https://plex.tv/api/v2/home/users/5/switch?pin=1234 failed")
+
+
+def test_every_kind_of_taste_feature_has_a_group_on_the_taste_page():
+    """Your Taste groups features by their prefix; one the engine makes but no group lists would never show."""
+    covered = [pre for _, _, prefixes in m._TASTE_GROUPS for pre in prefixes]
+    assert sorted(covered) == sorted(f"{k}:" for k in engine.FEATURE_WEIGHTS), covered
+    assert len(covered) == len(set(covered)), "a prefix is in two groups"

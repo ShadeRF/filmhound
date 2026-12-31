@@ -1130,12 +1130,13 @@ def plex_home_users():
 
 _TASTE_GROUPS = [
     ("directors", "Directors", ("d:",)),
-    ("actors", "Actors", ("a:",)),
-    ("crew", "Writers & crew", ("w:", "dp:", "m:", "cr:")),
+    ("actors", "Actors", ("c:",)),
+    ("crew", "Writers & crew", ("w:", "p:", "m:")),
     ("genres", "Genres", ("g:",)),
-    ("keywords", "Themes & keywords", ("kw:",)),
-    ("networks", "Networks & franchises", ("n:", "c:")),
+    ("keywords", "Themes & keywords", ("k:",)),
+    ("networks", "Networks & franchises", ("n:", "o:")),
     ("decades", "Decades", ("y:",)),
+    ("languages", "Languages", ("l:",)),
 ]
 
 

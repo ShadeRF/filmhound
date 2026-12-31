@@ -133,8 +133,12 @@ MAX_FAILS, WINDOW = 8, 15 * 60
 # stays slow, and nobody can lock you out just by getting the password wrong on purpose.
 MAX_FAILS_TOTAL = 40
 SLOW_DELAY = 5
+MAX_WAITING = 20     # checks queued for their turn; past this, "try again in a minute" rather than an endless queue
+KEEP = 200           # remembered attempts per address (only the count within the window matters)
 _ALL = "*all*"
+CHANGE = "*change*"  # changing sign-in: one account, so one limit, whatever address a request claims
 _slow_lane = asyncio.Lock()
+_waiting = 0
 
 
 def client_ip(request: Request):
@@ -145,6 +149,34 @@ def _recent(key, now):
     recent = [t for t in _fails.get(key, []) if now - t < WINDOW]
     _fails[key] = recent
     return recent
+
+
+def _remember(ip, now):
+    """Note a failed or pending attempt for this address and for everyone, keeping only the newest few."""
+    for key in (ip, _ALL):
+        lst = _fails.setdefault(key, [])
+        lst.append(now)
+        if len(lst) > KEEP:
+            del lst[:-KEEP]
+
+
+def change_attempt(ip):
+    """Changing sign-in needs the current password: the same limit as signing in for this address, plus one for
+    the account itself, so claiming a new address for every guess doesn't help."""
+    if not login_attempt(ip):
+        return False
+    with _fails_lock:
+        now = time.time()
+        if len(_recent(CHANGE, now)) >= MAX_FAILS:
+            return False
+        _fails.setdefault(CHANGE, []).append(now)
+        return True
+
+
+def change_ok(ip):
+    login_ok(ip)
+    with _fails_lock:
+        _fails.pop(CHANGE, None)
 
 
 def login_blocked(ip):
@@ -159,11 +191,18 @@ def over_total():
 
 async def check_login(password):
     """Check a password off the event loop; one at a time, after a pause, while there are many wrong ones about."""
+    global _waiting
     from . import auth
     if over_total():
-        async with _slow_lane:
-            await asyncio.sleep(SLOW_DELAY)
-            return await run_in_threadpool(auth.check_password, password, config.AUTH_PASSWORD_HASH)
+        if _waiting >= MAX_WAITING:
+            raise HTTPException(429, "Too many sign-in attempts right now. Try again in a minute.")
+        _waiting += 1   # only ever changed on the event loop, so no lock is needed
+        try:
+            async with _slow_lane:
+                await asyncio.sleep(SLOW_DELAY)
+                return await run_in_threadpool(auth.check_password, password, config.AUTH_PASSWORD_HASH)
+        finally:
+            _waiting -= 1
     return await run_in_threadpool(auth.check_password, password, config.AUTH_PASSWORD_HASH)
 
 
@@ -175,10 +214,9 @@ def login_attempt(ip):
         if len(_recent(ip, now)) >= MAX_FAILS:
             return False
         if len(_fails) > 1000:   # forget addresses whose failures are all old, so the list can't grow without end
-            for old in [k for k, v in _fails.items() if k != _ALL and (not v or now - v[-1] >= WINDOW)]:
+            for old in [k for k, v in _fails.items() if k not in (_ALL, CHANGE) and (not v or now - v[-1] >= WINDOW)]:
                 del _fails[old]
-        _fails.setdefault(ip, []).append(now)
-        _fails.setdefault(_ALL, []).append(now)
+        _remember(ip, now)
         return True
 
 
@@ -187,10 +225,9 @@ def login_failed(ip):
     with _fails_lock:
         now = time.time()
         if len(_fails) > 1000:
-            for old in [k for k, v in _fails.items() if k != _ALL and (not v or now - v[-1] >= WINDOW)]:
+            for old in [k for k, v in _fails.items() if k not in (_ALL, CHANGE) and (not v or now - v[-1] >= WINDOW)]:
                 del _fails[old]
-        _fails.setdefault(ip, []).append(now)
-        _fails.setdefault(_ALL, []).append(now)
+        _remember(ip, now)
 
 
 def login_ok(ip):

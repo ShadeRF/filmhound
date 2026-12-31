@@ -1057,23 +1057,25 @@ class AuthBody(BaseModel):
 
 
 @app.post("/api/auth")
-def set_auth(body: AuthBody, request: Request, response: Response):
+async def set_auth(body: AuthBody, request: Request, response: Response):
     """Turn sign-in on (with a new username/password), change it, or turn it off. Once it's on, any change needs the
-    current password, so someone using a signed-in browser (or a page acting through it) can't take the app over."""
+    current password, so someone using a signed-in browser (or a page acting through it) can't take the app over.
+    The current password gets the same limits as signing in, plus one for the account whatever address is claimed."""
     if auth.enabled():
-        ip = security.client_ip(request)   # same limit as signing in, so the current password can't be guessed here
-        if not security.login_attempt(ip):
+        ip = security.client_ip(request)
+        if not security.change_attempt(ip):
             raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-        if not auth.check_password(body.current_password, config.AUTH_PASSWORD_HASH):
-            time.sleep(1)
+        if not await security.check_login(body.current_password):
+            await asyncio.sleep(1)
             raise HTTPException(403, "Enter your current password to change sign-in")
-        security.login_ok(ip)
+        security.change_ok(ip)
     if not body.enabled:
-        config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
+        await run_in_threadpool(config.save, {"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
         return {"ok": True, "auth": False}
     if not body.username.strip() or len(body.password) < 8:
         raise HTTPException(400, "Pick a username and a password of at least 8 characters")
-    config.save({"AUTH_USERNAME": body.username.strip(), "AUTH_PASSWORD_HASH": auth.hash_password(body.password)})
+    hashed = await run_in_threadpool(auth.hash_password, body.password)
+    await run_in_threadpool(config.save, {"AUTH_USERNAME": body.username.strip(), "AUTH_PASSWORD_HASH": hashed})
     auth.set_cookie(response, request, body.username.strip())
     return {"ok": True, "auth": True}
 

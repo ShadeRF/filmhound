@@ -246,10 +246,40 @@ def test_current_password_cant_be_guessed_from_a_signed_in_browser():
             assert c.post("/api/auth", json={"enabled": False, "current_password": "guess"}, headers=signed_in).status_code == 403
         r = c.post("/api/auth", json={"enabled": False, "current_password": "correct horse"}, headers=signed_in)
         assert r.status_code == 429 and auth.enabled()
+        # claiming a new address for every guess doesn't help: changing sign-in has one limit for the account
+        security._fails.clear()
+        for i in range(security.MAX_FAILS):
+            assert security.change_attempt(f"10.7.0.{i}")
+        assert not security.change_attempt("10.7.1.1")
+        security.change_ok("10.7.1.1")
+        assert security.change_attempt("10.7.1.2"), "a right password should clear the account's limit"
     finally:
         security._fails.clear()
         config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
         c.cookies.clear()
+
+
+def test_slow_lane_has_a_limit_and_memory_is_bounded():
+    import asyncio
+    security._fails.clear()
+    config.save({"AUTH_USERNAME": "matt", "AUTH_PASSWORD_HASH": auth.hash_password("correct horse")})
+    try:
+        for i in range(security.MAX_FAILS_TOTAL):
+            security.login_attempt(f"10.8.0.{i}")
+        security._waiting = security.MAX_WAITING   # the queue is full
+        try:
+            asyncio.run(security.check_login("correct horse"))
+            raise AssertionError("joined a full queue")
+        except m.HTTPException as e:
+            assert e.status_code == 429 and "minute" in e.detail
+        finally:
+            security._waiting = 0
+        for _ in range(security.KEEP * 3):
+            security.login_failed("10.8.9.9")
+        assert len(security._fails["10.8.9.9"]) <= security.KEEP and len(security._fails[security._ALL]) <= security.KEEP
+    finally:
+        security._fails.clear()
+        config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
 
 
 def test_login_throttle_and_password_change_signs_out():

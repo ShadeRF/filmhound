@@ -297,6 +297,14 @@ def build_model(seeds, soft_neg, details, extra_keys=(), seed_info=None):
     for sid in soft_neg:
         for k, x in item_vec(model, fv(sid)[0]).items():
             neg[k] += 0.4 * x
+    from . import config
+    muted = set(getattr(config, "TASTE_MUTE", []) or [])
+    boosted = set(getattr(config, "TASTE_BOOST", []) or [])
+    for k in muted:
+        pos.pop(k, None)
+    for k in boosted:
+        if k in pos:
+            pos[k] *= 1.8
     model["pos"], model["neg"] = _normalize(pos), _normalize(neg)
 
     all_labels, seed_disp = {}, {}

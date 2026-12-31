@@ -374,7 +374,7 @@ def test_drawer_wording_and_why_this_pick_bars(page):
 def test_settings_order_icons_and_checkboxes(page):
     go(page, "settings")
     order = page.evaluate("[...document.querySelectorAll('#setnav [data-jump]')].map(b => b.dataset.jump)")
-    assert order == ["connections", "history", "taste", "picks", "plex", "sync", "signin"]
+    assert order == ["connections", "history", "taste", "picks", "plex", "sync", "alerts", "signin"]
     for card in ("plex", "tmdb", "seerr", "radarr", "sonarr", "letterboxd", "trakt"):
         assert page.locator(f"#svc-{card} summary img.svc").count() == 1, f"{card} has no icon"
     assert page.locator("#settingsBody .switch").count() == 0
@@ -616,7 +616,7 @@ def test_more_genres_before_the_first_sync(page):
 def test_up_next_tab_switches_between_collections_and_coming_soon(page):
     go(page, "home")
     tabs = page.evaluate("[...document.querySelectorAll('#nav button')].map(b => b.textContent)")
-    assert tabs == ["For You", "All Picks", "Up next", "Your Library", "Watchlist", "Rate", "History"]
+    assert tabs == ["For You", "All Picks", "Up next", "Your Library", "Watchlist", "Rate", "Taste", "History"]
     assert page.locator("#subnav").is_hidden()
     page.click('#nav [data-view="next"]')
     settle(page)
@@ -624,7 +624,7 @@ def test_up_next_tab_switches_between_collections_and_coming_soon(page):
     tab = page.locator('#nav [data-view="next"]')
     switch = page.locator("#subnav")
     assert "on" in tab.get_attribute("class") and switch.is_visible()
-    assert switch.locator("button").all_inner_texts() == ["Collections", "Coming soon"]
+    assert switch.locator("button").all_inner_texts() == ["Collections", "Coming soon", "Tonight's Pick"]
     assert switch.locator("button.on").inner_text() == "Collections"
     assert page.locator("#listBody h1, #listBody h2").first.inner_text() == "Finish what you started"
     where = switch.bounding_box()

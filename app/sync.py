@@ -44,7 +44,8 @@ def _friendly_error(e):
 class Syncer:
     def __init__(self, plex_factory=None, tmdb_factory=None, seerr_factory=None, imdb_rows=None,
                  radarr_factory=None, sonarr_factory=None):
-        self.plex_factory = plex_factory or (lambda: Plex(config.PLEX_URL, config.PLEX_TOKEN, config.PLEX_LIBRARIES))
+        self.plex_factory = plex_factory or (lambda: Plex(config.PLEX_URL, config.PLEX_TOKEN, config.PLEX_LIBRARIES,
+                                                          config.PLEX_USER, config.PLEX_USER_PIN))
         self.tmdb_factory = tmdb_factory or (lambda: TMDB(config.TMDB_API_KEY))
         self.seerr_factory = seerr_factory or (lambda: Seerr(config.SEERR_URL, config.SEERR_API_KEY))
         self.imdb_rows = imdb_rows or imdb_ratings_rows
@@ -142,6 +143,14 @@ class Syncer:
                         fn(self.tmdb_factory(), self._step)
                     except Exception as e:   # extras never fail the whole sync
                         log.warning("%s failed: %s", name, e)
+                try:
+                    self._notify_upcoming()
+                except Exception as e:
+                    log.warning("release alerts failed: %s", e)
+                try:
+                    db.prune_cache()
+                except Exception as e:
+                    log.warning("Cache prune failed: %s", e)
             db.set_meta("last_sync" if full else "last_compute", int(time.time()))
             self._step("done")
         except Exception as e:
@@ -156,6 +165,28 @@ class Syncer:
             self.lock.release()
             if threading.current_thread() is not threading.main_thread():
                 db.close()
+
+    def _notify_upcoming(self):
+        from . import notify
+        if not notify.configured():
+            return
+        up = db.get_meta("upcoming") or {}
+        items = (up.get("movie") or []) + (up.get("tv") or [])
+        seen = db.get_meta("notified_releases")
+        keys = [str(it.get("key")) for it in items if it.get("key")]
+        if seen is None:   # first sync after enabling: remember what's already here so we don't spam
+            db.set_meta("notified_releases", keys[-500:])
+            return
+        seen_set = set(seen)
+        fresh = [it for it in items if str(it.get("key")) not in seen_set]
+        if not fresh:
+            return
+        lines = [f"• {it.get('title')} ({(it.get('release_date') or '')[:10]})" for it in fresh[:12]]
+        if len(fresh) > 12:
+            lines.append(f"…and {len(fresh) - 12} more")
+        notify.send(f"{len(fresh)} new coming-soon pick{'s' if len(fresh) != 1 else ''}", lines,
+                    [{"title": it.get("title"), "date": it.get("release_date"), "media": it.get("media")} for it in fresh[:20]])
+        db.set_meta("notified_releases", (seen + [str(it.get("key")) for it in fresh])[-500:])
 
     def sync_sources(self):
         tmdb = self.tmdb_factory()
@@ -190,6 +221,18 @@ class Syncer:
             db.set_meta("plex_machine", plex.machine_id())
         except Exception as e:
             log.warning("could not read Plex machine id: %s", e)
+        if config.PLEX_WATCHLIST_SYNC and hasattr(plex, "cloud_watchlist"):
+            try:
+                wl_items = plex.cloud_watchlist()
+                wl_keys = {}
+                cur_wl = db.watchlist()
+                for it in wl_items:
+                    wl_keys[str(it["key"])] = it["discover_key"]
+                    if it["key"] not in cur_wl:
+                        db.set_watchlist(it["key"], it["title"], on=True)
+                db.set_meta("plex_wl_keys", wl_keys)
+            except Exception as e:
+                log.warning("could not read Plex Watchlist: %s", e)
         n_tv = sum(1 for k in dedup if k < 0)
         self._step("Plex library read", f"{len(dedup) - n_tv} movies, {n_tv} shows")
 

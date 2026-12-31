@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -21,7 +22,7 @@ import requests
 
 from . import security, auth, config, db, discover, engine, filters, imports
 
-from .clients import TMDB, UA, APIError, Plex, Radarr, Seerr, Sonarr, key_for
+from .clients import TMDB, UA, APIError, Plex, Radarr, Seerr, Sonarr, key_for, split_key
 from . import sync as sync_mod
 from .sync import Syncer
 
@@ -231,7 +232,7 @@ def _rate(key, rating, title=None):
     lib = db.library_map().get(key)
     if lib and rating:
         try:
-            Plex(config.PLEX_URL, config.PLEX_TOKEN).rate(lib["plex_key"], rating)
+            Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN).rate(lib["plex_key"], rating)
         except Exception as e:
             raise HTTPException(502, f"Couldn't save the rating to Plex: {e}")
         db.set_library_rating(key, rating)
@@ -409,13 +410,18 @@ def test_service(service: str, values: dict):
         if service == "plex":
             if not v["PLEX_URL"] or not v["PLEX_TOKEN"]:
                 raise APIError("Enter the Plex URL and token")
-            plex = Plex(v["PLEX_URL"], v["PLEX_TOKEN"])
+            plex = Plex(v["PLEX_URL"], v["PLEX_TOKEN"], user=v["PLEX_USER"], pin=v["PLEX_USER_PIN"])
             info = plex._get("/")
             libs = [{"title": d.get("title"), "type": d.get("type")}
                     for d in plex._get("/library/sections").get("Directory", []) if d.get("type") in ("movie", "show")]
+            try:   # Plex Home users are an optional extra from plex.tv: never let them fail the connection test
+                users = plex.home_users()
+            except Exception as e:
+                log.info("Plex Home users unavailable: %s", e)
+                users = []
             found = f"{len(libs)} librar{'y' if len(libs) == 1 else 'ies'}" if libs else "no movie or TV libraries"
             return {"ok": True, "message": f"Connected to {info.get('friendlyName', 'Plex')} v{str(info.get('version', '?')).split('-')[0]} · {found}",
-                    "libraries": libs}
+                    "libraries": libs, "users": users}
         if service == "tmdb":
             if not v["TMDB_API_KEY"]:
                 raise APIError("Enter a TMDB key")
@@ -436,6 +442,14 @@ def test_service(service: str, values: dict):
             opts = arr.options()
             return {"ok": True, "message": f"Connected to {st.get('appName', service.title())} v{st.get('version', '?')} · "
                                            f"{len(opts['profiles'])} quality profiles, {len(opts['roots'])} root folders"}
+        if service == "notify":
+            from . import notify
+            if not (v["NOTIFY_URL"] or (v["NOTIFY_PUSHOVER_TOKEN"] and v["NOTIFY_PUSHOVER_USER"])):
+                raise APIError("Enter a Discord, ntfy or webhook URL, or Pushover keys")
+            sent = notify.send("Test alert", ["Filmhound alerts are working."],
+                               url=v["NOTIFY_URL"], pushover_token=v["NOTIFY_PUSHOVER_TOKEN"],
+                               pushover_user=v["NOTIFY_PUSHOVER_USER"])
+            return {"ok": True, "message": f"Sent a test alert to {', '.join(sent)}"}
         raise HTTPException(404, "unknown service")
     except HTTPException:
         raise
@@ -638,7 +652,7 @@ def plex_collection(body: CollectionBody):
             by_section.setdefault(r["section"], []).append(r["plex_key"])
     if not by_section:
         raise HTTPException(400, "Nothing to add yet. Run a sync first.")
-    plex = Plex(config.PLEX_URL, config.PLEX_TOKEN)
+    plex = Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN)
     try:
         for section, keys in by_section.items():
             plex.push_collection(section, config.PLEX_COLLECTION, keys, 2 if body.media == "tv" else 1)
@@ -900,6 +914,20 @@ def _decorate(items):
 @app.post("/api/watchlist")
 def watchlist_set(body: KeyBody):
     db.set_watchlist(body.key, body.title, body.on)
+    if config.PLEX_WATCHLIST_SYNC and config.PLEX_URL and config.PLEX_TOKEN:
+        try:
+            plex = Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN)
+            wl_keys = db.get_meta("plex_wl_keys") or {}
+            media, _ = split_key(body.key)
+            rk = plex.cloud_watchlist_set(wl_keys.get(str(body.key)), on=body.on, title=body.title, media=media)
+            if rk:
+                if body.on:
+                    wl_keys[str(body.key)] = rk
+                else:
+                    wl_keys.pop(str(body.key), None)
+                db.set_meta("plex_wl_keys", wl_keys)
+        except Exception as e:
+            log.warning("Plex Watchlist sync failed: %s", e)
     schedule_rescore()
     return {"ok": True, "watchlist": body.on}
 
@@ -1089,3 +1117,165 @@ async def set_auth(body: AuthBody, request: Request, response: Response):
 def health():
     from . import __version__
     return {"ok": True, "version": __version__}
+
+
+# ======================= Plex Home users, Your Taste, Tonight's Pick, Webhooks, Calendar =======================
+
+@app.get("/api/plex/users")
+def plex_home_users():
+    if not (config.PLEX_URL and config.PLEX_TOKEN):
+        return {"users": []}
+    return {"users": Plex(config.PLEX_URL, config.PLEX_TOKEN).home_users()}
+
+
+_TASTE_GROUPS = [
+    ("directors", "Directors", ("d:",)),
+    ("actors", "Actors", ("a:",)),
+    ("crew", "Writers & crew", ("w:", "dp:", "m:", "cr:")),
+    ("genres", "Genres", ("g:",)),
+    ("keywords", "Themes & keywords", ("kw:",)),
+    ("networks", "Networks & franchises", ("n:", "c:")),
+    ("decades", "Decades", ("y:",)),
+]
+
+
+@app.get("/api/taste")
+def taste_profile(media: str = "movie"):
+    if media not in ("movie", "tv"):
+        media = "movie"
+    taste = db.get_meta(f"taste_{media}") or []
+    model = db.get_meta(f"model_{media}") or {}
+    groups = []
+    for gid, title, prefixes in _TASTE_GROUPS:
+        rows = [t for t in taste if t["f"].startswith(prefixes)][:16]
+        if rows:
+            groups.append({"id": gid, "title": title, "items": rows})
+    seeds = sorted((model.get("seeds") or {}).values(),
+                   key=lambda s: (-(s.get("rating") or 0), -(s.get("last_viewed_at") or 0)))[:18]
+    return _fast({"media": media, "groups": groups, "seeds": seeds,
+                  "muted": list(config.TASTE_MUTE), "boosted": list(config.TASTE_BOOST)})
+
+
+class TasteAdjust(BaseModel):
+    feature: str
+    action: str   # mute | boost | reset
+
+
+@app.post("/api/taste/adjust")
+def taste_adjust(body: TasteAdjust):
+    f = (body.feature or "").strip()
+    if not f or body.action not in ("mute", "boost", "reset"):
+        raise HTTPException(400, "Invalid taste adjustment")
+    muted = [x for x in config.TASTE_MUTE if x != f]
+    boosted = [x for x in config.TASTE_BOOST if x != f]
+    if body.action == "mute":
+        muted.append(f)
+    elif body.action == "boost":
+        boosted.append(f)
+    config.save({"TASTE_MUTE": muted, "TASTE_BOOST": boosted})
+    schedule_rescore()
+    return {"ok": True, "muted": muted, "boosted": boosted}
+
+
+@app.get("/api/tonight")
+def tonights_pick(media: str = "movie", source: str = "all", max_runtime: int = 0, genre: str = "", count: int = 4):
+    """Return a varied handful of top picks matching tonight's mood/runtime/source."""
+    import random
+    if media not in ("movie", "tv"):
+        media = "movie"
+    count = max(1, min(count, 8))
+    if source == "library":
+        pool = list(db.libpicks(media))
+    else:
+        pool = list(db.recs(media))
+        fb = db.feedback()
+        pool = [r for r in pool if r["key"] not in fb]
+    if source == "streaming":
+        mine = {str(x) for x in (config.MY_PROVIDERS or [])}
+        pool = [r for r in pool if any(str(p.get("id")) in mine for p in ((r.get("providers") or {}).get("flatrate") or []))]
+    if max_runtime > 0:
+        pool = [r for r in pool if r.get("runtime") and r["runtime"] <= max_runtime]
+    if genre:
+        gl = genre.strip().lower()
+        pool = [r for r in pool if any(g.lower() == gl for g in (r.get("genres") or []))]
+    top = pool[:min(40, len(pool))]
+    if len(top) <= count:
+        return _fast({"items": top, "pool": len(pool)})
+    # weighted sample favoring higher-ranked picks without always returning the exact same top 4
+    chosen, avail = [], list(top)
+    for _ in range(count):
+        weights = [max(1, len(avail) - i) ** 1.5 for i in range(len(avail))]
+        pick = random.choices(avail, weights=weights, k=1)[0]
+        chosen.append(pick)
+        avail.remove(pick)
+    return _fast({"items": chosen, "pool": len(pool)})
+
+
+@app.post("/api/settings/webhook-token")
+def rotate_webhook_token():
+    import secrets as _sec
+    tok = _sec.token_urlsafe(24)
+    config.save({"WEBHOOK_TOKEN": tok})
+    return {"ok": True, "token": tok}
+
+
+@app.post("/api/webhook/{token}")
+async def incoming_webhook(token: str, request: Request):
+    """Receive Plex, Tautulli, Radarr or Sonarr webhooks to update watch/library state between nightly syncs."""
+    if not config.WEBHOOK_TOKEN or not hmac.compare_digest(token.encode(), config.WEBHOOK_TOKEN.encode()):
+        raise HTTPException(403, "Invalid webhook token")
+    ctype = (request.headers.get("content-type") or "").lower()
+    raw = await security.read_upload(request, 2 * 1024 * 1024, "Webhook payload too large")
+    payload = {}
+    if "multipart/form-data" in ctype:
+        # Plex sends multipart/form-data with a JSON "payload" part
+        m = re.search(rb'name="payload"\r?\n\r?\n(.*?)\r?\n--', raw, re.S)
+        if m:
+            try:
+                payload = json.loads(m.group(1).decode("utf-8", "replace"))
+            except ValueError:
+                payload = {}
+    else:
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+        except ValueError:
+            payload = {}
+    event = (payload.get("event") or payload.get("eventType") or "").lower()
+    changed = False
+    # Plex webhook: media.scrobble / media.rate / library.new
+    meta = payload.get("Metadata") or {}
+    if meta and event in ("media.scrobble", "media.rate", "library.new"):
+        rk = str(meta.get("ratingKey") or "")
+        lib = db.library()
+        hit = next((r for r in lib if rk and str(r.get("plex_key") or "") == rk), None)
+        if hit:
+            if event == "media.scrobble":
+                db.conn().execute("UPDATE library SET view_count = COALESCE(view_count, 0) + 1, last_viewed_at = ? WHERE tmdb_id = ?",
+                                  (int(time.time()), hit["tmdb_id"]))
+                db.commit(); db.bump(); changed = True
+            elif event == "media.rate" and payload.get("rating") is not None:
+                db.set_library_rating(hit["tmdb_id"], float(payload["rating"])); changed = True
+        else:
+            from .clients import parse_plex_guids
+            guids = parse_plex_guids(meta)
+            if guids.get("tmdb_id"):
+                media = "tv" if meta.get("type") in ("show", "episode", "season") else "movie"
+                k = key_for(media, guids["tmdb_id"])
+                if event == "media.scrobble":
+                    db.set_feedback(k, "seen", meta.get("title") or "", source="plex"); changed = True
+    # Radarr / Sonarr webhooks
+    if event in ("download", "movieadded", "grab") and isinstance(payload.get("movie"), dict):
+        tid = payload["movie"].get("tmdbId")
+        if tid:
+            ids = set(db.get_meta("radarr_ids", []))
+            ids.add(int(tid))
+            db.set_meta("radarr_ids", sorted(ids)); changed = True
+    if event in ("download", "seriesadd", "grab") and isinstance(payload.get("series"), dict):
+        tid = payload["series"].get("tmdbId")
+        if tid:
+            keys = set(db.get_meta("sonarr_keys", []))
+            keys.add(key_for("tv", int(tid)))
+            db.set_meta("sonarr_keys", sorted(keys)); changed = True
+    if changed:
+        schedule_rescore()
+    return {"ok": True, "event": event, "updated": changed}

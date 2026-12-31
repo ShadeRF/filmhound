@@ -16,6 +16,8 @@ DATA_DIR = os.environ.get("DATA_DIR", "/data")
 FIELDS = {
     "PLEX_URL": (str, "", False),
     "PLEX_TOKEN": (str, "", True),
+    "PLEX_USER": (str, "", False),           # empty = server owner; or a Plex Home user's id or name
+    "PLEX_USER_PIN": (str, "", True),        # optional PIN for a protected Plex Home user
     "PLEX_LIBRARIES": (list, [], False),     # empty = every movie and TV library
     "TMDB_API_KEY": (str, "", True),         # v3 key or v4 read token (eyJ...)
     "SEERR_URL": (str, "", False),
@@ -34,7 +36,9 @@ FIELDS = {
     "MAX_RECS_TV": (int, 0, False),
     "OWNED_WEIGHT": (float, 0.8, False),
     "NOSEED_LIBRARIES": (list, [], False),   # Plex libraries that count as owned but don't shape your taste
-    "NOSEED_GENRES": (list, [], False),      # genres whose titles don't shape your taste (e.g. Family, Animation)     # a curated library is a strong taste signal, even unwatched
+    "NOSEED_GENRES": (list, [], False),      # genres whose titles don't shape your taste (e.g. Family, Animation)
+    "TASTE_MUTE": (list, [], False),         # taste features muted on the Your Taste page
+    "TASTE_BOOST": (list, [], False),        # taste features boosted on the Your Taste page
     "WATCH_REGION": (str, "US", False),
     "MY_PROVIDERS": (list, [], False),        # TMDB provider ids you subscribe to
     "LETTERBOXD_USERNAME": (str, "", False),
@@ -46,6 +50,11 @@ FIELDS = {
     "AUTH_SECRET": (str, "", True),
     "ALLOWED_HOSTS": (str, "", False),       # other names the app may be reached by while sign-in is off (comma-separated)
     "PLEX_COLLECTION": (str, "Filmhound: Watch Next", False),
+    "PLEX_WATCHLIST_SYNC": (bool, False, False),  # two-way sync with your Plex cloud Watchlist
+    "WEBHOOK_TOKEN": (str, "", True),             # secret token for incoming Plex/Tautulli/Radarr/Sonarr webhooks
+    "NOTIFY_URL": (str, "", True),                # Discord, ntfy, or generic JSON webhook URL for release alerts
+    "NOTIFY_PUSHOVER_TOKEN": (str, "", True),
+    "NOTIFY_PUSHOVER_USER": (str, "", True),
     "TMDB_WORKERS": (int, 8, False),
     "TMDB_CACHE_DAYS": (int, 30, False),
 }
@@ -122,9 +131,10 @@ def save(updates):
             saved[name] = v
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp = _settings_path() + ".tmp"
-        with open(tmp, "w") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # holds API keys and tokens
+        with os.fdopen(fd, "w") as f:
             json.dump(saved, f, indent=2)
-        os.chmod(tmp, 0o600)   # holds API keys and tokens
+        os.chmod(tmp, 0o600)
         os.replace(tmp, _settings_path())
         load()
         return changed

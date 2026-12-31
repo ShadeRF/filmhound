@@ -77,7 +77,7 @@ function syncControls() {
   set("years", !!(F.ymin || F.ymax), F.ymin || F.ymax ? yearLabel() : "Years");
   set("rating", !!(F.rating || F.votes), F.rating ? `IMDb ${F.rating}+` : F.votes ? `${F.votes / 1000}k+ votes` : "Rating");
   set("length", !!F.runtime, F.runtime ? `≤ ${fmtRun(F.runtime)}` : (media === "tv" ? "Episode length" : "Length"));
-  set("langs", F.langs.length > 0, F.langs.length === 1 ? langName(F.langs[0]) : `Language${F.langs.length ? ` <span class="n">${F.langs.length}</span>` : ""}`);
+  set("langs", F.langs.length > 0, F.langs.length === 1 ? esc(langName(F.langs[0])) : `Language${F.langs.length ? ` <span class="n">${F.langs.length}</span>` : ""}`);
   set("nets", F.nets.length > 0, F.nets.length === 1 ? esc(F.nets[0]) : `Network${F.nets.length ? ` <span class="n">${F.nets.length}</span>` : ""}`);
   filterFade();
 
@@ -1071,7 +1071,64 @@ async function loadUpcoming() {
     soonest.length ? gridOf(soonest, r => ({ role: upLabel(r), badge: dateBadge(r) }))
       : `<div class="empty">${d.at ? "Nothing announced yet." : "This fills in after your next full sync."}</div>`);
 }
-$("listBody").addEventListener("click", e => { const b = e.target.closest("[data-gk]"); if (b) { gapKind = b.dataset.gk; loadGaps(); } });
+async function loadTaste() {
+  listShell("Your Taste", "What Filmhound has learned from your library, watch history and ratings. Boost anything you want more of, or mute anything skewing your picks.",
+    `<div class="grid">${skeleton(6)}</div>`);
+  const my = ++listSeq; let d;
+  try { d = await api("/api/taste?media=" + media); } catch (e) { if (my === listSeq) listShell("Your Taste", esc(e.message), ""); return; }
+  if (my !== listSeq) return;
+  const muted = new Set(d.muted || []), boosted = new Set(d.boosted || []);
+  const chip = t => {
+    const isM = muted.has(t.f), isB = boosted.has(t.f);
+    return `<span class="rm" style="${isM ? "opacity:.5;text-decoration:line-through" : isB ? "border-color:var(--accent)" : ""}">
+      ${esc(t.label)}
+      <button type="button" data-taste-f="${esc(t.f)}" data-taste-act="${isB ? "reset" : "boost"}" title="${isB ? "Remove boost" : "Boost"}">${isB ? "★" : "↑"}</button>
+      <button type="button" data-taste-f="${esc(t.f)}" data-taste-act="${isM ? "reset" : "mute"}" title="${isM ? "Unmute" : "Mute"}">${isM ? "↺" : "×"}</button>
+    </span>`;
+  };
+  const body = d.groups.length ? d.groups.map(g =>
+    `<div class="scard" style="margin-bottom:14px"><h3 style="margin:0 0 10px">${esc(g.title)}</h3><div class="chips">${g.items.map(chip).join("")}</div></div>`
+  ).join("") : `<div class="empty">Run a sync first to build your taste profile.</div>`;
+  listShell("Your Taste", "What Filmhound has learned from your library, watch history and ratings. Use ↑ to boost or × to mute any feature.", body,
+    `<div class="lib-tools"><button class="btn primary" data-go-tonight>What should I watch tonight?</button></div>`);
+}
+let tonightOpts = { source: "all", max_runtime: 0 };
+async function loadTonight() {
+  const ctl = `<div class="lib-tools" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <div class="seg" role="group" aria-label="Where from">
+      ${[["all", "All picks"], ["library", "In my library"], ["streaming", "My streaming"]].map(([k, l]) =>
+        `<button type="button" data-tn-src="${k}" class="${tonightOpts.source === k ? "on" : ""}">${l}</button>`).join("")}
+    </div>
+    <div class="seg" role="group" aria-label="Length">
+      ${[[0, "Any length"], [100, "Under 100m"], [120, "Under 2h"]].map(([m, l]) =>
+        `<button type="button" data-tn-rt="${m}" class="${tonightOpts.max_runtime === m ? "on" : ""}">${l}</button>`).join("")}
+    </div>
+    <button type="button" class="btn primary" data-tn-shuffle>Shuffle picks</button>
+  </div>`;
+  listShell("Tonight's Pick", "A quick handful of strong matches for right now.", `<div class="grid">${skeleton(4)}</div>`, ctl);
+  const my = ++listSeq; let d;
+  try { d = await api(`/api/tonight?media=${media}&source=${tonightOpts.source}&max_runtime=${tonightOpts.max_runtime}&count=4`); }
+  catch (e) { if (my === listSeq) listShell("Tonight's Pick", esc(e.message), "", ctl); return; }
+  if (my !== listSeq) return;
+  listShell("Tonight's Pick", d.pool ? `Picked from ${d.pool.toLocaleString()} matching titles.` : "Nothing matched those limits.",
+    d.items.length ? gridOf(d.items) : `<div class="empty">Try loosening the length or source filter.</div>`, ctl);
+}
+$("listBody").addEventListener("click", async e => {
+  const b = e.target.closest("[data-gk]"); if (b) { gapKind = b.dataset.gk; loadGaps(); return; }
+  if (e.target.closest("[data-go-tonight]")) { go("tonight"); return; }
+  const tf = e.target.closest("[data-taste-f]");
+  if (tf) {
+    try {
+      await api("/api/taste/adjust", { method: "POST", body: JSON.stringify({ feature: tf.dataset.tasteF, action: tf.dataset.tasteAct }) });
+      toast(tf.dataset.tasteAct === "mute" ? "Muted — re-scoring picks" : tf.dataset.tasteAct === "boost" ? "Boosted — re-scoring picks" : "Reset — re-scoring picks");
+      loadTaste();
+    } catch (err) { toast(err.message); }
+    return;
+  }
+  const ts = e.target.closest("[data-tn-src]"); if (ts) { tonightOpts.source = ts.dataset.tnSrc; loadTonight(); return; }
+  const tr = e.target.closest("[data-tn-rt]"); if (tr) { tonightOpts.max_runtime = +tr.dataset.tnRt; loadTonight(); return; }
+  if (e.target.closest("[data-tn-shuffle]")) { loadTonight(); }
+});
 
 // ---- settings layout helpers (same in Filmhound and Recordhound)
 const openCards = new Set();   // which collapsible cards are open, so a re-render keeps them open
@@ -1222,7 +1279,11 @@ function svcCard(id) {
   const body = `${c.url ? `<div class="field"><label>URL ${srcTag(c.url)}</label>${input(c.url, "text", "http://")}${c.urlHelp ? `<div class="help">${c.urlHelp}</div>` : ""}</div>` : ""}
     <div class="field"><label>${c.keyLabel} ${srcTag(c.key)}</label>${input(c.key)}${c.keyHelp ? `<div class="help">${c.keyHelp}</div>` : ""}</div>
     <div class="testrow"><button class="btn" data-test="${id}">Test connection</button><span class="tres" id="tres-${id}"></span></div>
-    ${id === "plex" ? `<div id="plexLibs"></div>` : ""}`;
+    ${id === "plex" ? `<div id="plexLibs"></div>
+      <div class="field"><label>Plex Home user ${srcTag("PLEX_USER")}</label>${input("PLEX_USER", "text", "Leave empty for server owner")}
+        <div class="help">Optional: enter a Plex Home / managed user's name or ID to read their watch history and ratings instead of the server owner's.</div></div>
+      <div class="field"><label>User PIN ${srcTag("PLEX_USER_PIN")}</label>${input("PLEX_USER_PIN")}
+        <div class="help">Only needed if that Plex Home user has a PIN.</div></div>` : ""}`;
   // Every connection folds the same way. A card opens by itself when it needs attention:
   // a required one that isn't set up, or any whose last test failed.
   if (!c.optional && !set) openCards.add(id);
@@ -1299,6 +1360,8 @@ function renderSettings() {
     ["plex", "Plex", setSection("plex", "Plex", `<div class="scard">
       <div class="field"><label>Collection name ${srcTag("PLEX_COLLECTION")}</label>${input("PLEX_COLLECTION")}
         <div class="help">Used by <b>Make Plex collection</b> on the Your Library page. Filmhound replaces this collection each time.</div></div>
+      <div class="opt"><label class="inline"><input type="checkbox" data-k="PLEX_WATCHLIST_SYNC" ${val("PLEX_WATCHLIST_SYNC") ? "checked" : ""}> Two-way Plex Watchlist sync ${srcTag("PLEX_WATCHLIST_SYNC")}</label>
+        <p class="help">Keeps Filmhound's Watchlist in sync with your Plex cloud Watchlist on every sync and when you add or remove titles here.</p></div>
       <h4>Copy Letterboxd &amp; Trakt ratings to Plex</h4>
       <div class="field"><label>Automatically ${srcTag("RATINGS_TO_PLEX")}</label>
         <select data-k="RATINGS_TO_PLEX">
@@ -1334,6 +1397,20 @@ function renderSettings() {
         <span class="resetfb"><button class="btn warn" data-maint="clear-feedback" data-ask>Reset all feedback</button><span class="muted">${st.feedback.toLocaleString()} title${st.feedback === 1 ? "" : "s"}</span></span>
       </div>
     </div>`)],
+    ["alerts", "Alerts &amp; webhooks", setSection("alerts", "Alerts &amp; webhooks", `
+      ${foldCard("notify", "Release alerts", pill(!!(val("NOTIFY_URL") || (val("NOTIFY_PUSHOVER_TOKEN") && val("NOTIFY_PUSHOVER_USER")))),
+        "Get a message when a new upcoming movie or show matches your taste.", `
+        <div class="field"><label>Webhook URL ${srcTag("NOTIFY_URL")}</label>${input("NOTIFY_URL", "password", "Discord, ntfy, or JSON webhook URL")}
+          <div class="help">Supports Discord webhooks, ntfy topics (e.g. <code>https://ntfy.sh/your-topic</code>), or any generic JSON webhook.</div></div>
+        <div class="field"><label>Pushover app token ${srcTag("NOTIFY_PUSHOVER_TOKEN")}</label>${input("NOTIFY_PUSHOVER_TOKEN")}</div>
+        <div class="field"><label>Pushover user key ${srcTag("NOTIFY_PUSHOVER_USER")}</label>${input("NOTIFY_PUSHOVER_USER")}</div>
+        <div class="testrow"><button class="btn" data-test="notify">Send test alert</button><span class="tres" id="tres-notify"></span></div>`)}
+      ${foldCard("webhooks", "Incoming webhooks", pill(!!val("WEBHOOK_TOKEN"), "Enabled", "Off"),
+        "Update watched status and Radarr/Sonarr adds right away, between nightly syncs.", `
+        <div class="field"><label>Webhook URL</label><div><code id="whUrl">${val("WEBHOOK_TOKEN") ? `${esc(location.origin)}/api/webhook/••••••••` : "Not created yet"}</code>
+          <div class="filerow" style="margin-top:8px"><button class="btn" id="rotWebhook">${val("WEBHOOK_TOKEN") ? "Rotate webhook URL" : "Create webhook URL"}</button></div>
+          <div class="help">Paste this URL into Plex (Settings → Webhooks), Tautulli, Radarr, or Sonarr.</div></div></div>`)}`,
+      "Stay up to date automatically.")],
     ["signin", "Sign-in", setSection("signin", "Sign-in", `<div class="scard">
       ${lastStatus.auth ? `<p class="sub">Sign-in is on for <b>${esc(lastStatus.user)}</b>.</p>
         <div class="filerow"><button class="btn" id="authChange">Change password</button><button class="btn warn" id="authOff">Turn off sign-in</button><button class="btn" id="logout">Sign out</button></div>
@@ -1430,6 +1507,10 @@ $("settingsBody").addEventListener("click", async e => {
     return;
   }
   if (e.target.id === "setSync") { try { await api("/api/sync", { method: "POST" }); wasRunning = true; poll(); toast("Sync started"); } catch (err) { toast(err.message); } return; }
+  if (e.target.id === "rotWebhook") {
+    try { const d = await api("/api/settings/webhook-token", { method: "POST" }); const u = `${location.origin}/api/webhook/${d.token}`;
+      if ($("whUrl")) $("whUrl").textContent = u; toast("Webhook URL created — copy it now (it won't be shown again)"); } catch (err) { toast(err.message); } return;
+  }
   const m = e.target.closest("[data-maint]");
   if (m) {
     if (m.hasAttribute("data-ask")) { if (!window.confirm(RESET_FEEDBACK)) return; }
@@ -1570,11 +1651,11 @@ $("settingsBody").addEventListener("click", async e => {
 
 
 // ---- navigation
-const VIEWS = ["home", "setup", "picks", "library", "watchlist", "rate", "history", "settings", "person", "search", "like", "gaps", "upcoming"];
-const LIST_VIEWS = ["watchlist", "search", "like", "gaps", "upcoming"];
+const VIEWS = ["home", "setup", "picks", "library", "watchlist", "rate", "taste", "tonight", "history", "settings", "person", "search", "like", "gaps", "upcoming"];
+const LIST_VIEWS = ["watchlist", "search", "like", "gaps", "upcoming", "taste", "tonight"];
 // The Up next tab holds the pages of things you don't have yet, with a switch row between them (like Recordhound's Missing).
 // #/next opens the first one.
-const UP_NEXT = [["gaps", "Collections"], ["upcoming", "Coming soon"]];
+const UP_NEXT = [["gaps", "Collections"], ["upcoming", "Coming soon"], ["tonight", "Tonight's Pick"]];
 const upNextSwitch = on => `<div class="seg" role="tablist" aria-label="Up next">${UP_NEXT.map(([v, l]) =>
   `<button role="tab" data-go="${v}" aria-selected="${v === on}" class="${v === on ? "on" : ""}">${l}</button>`).join("")}</div>`;
 $("subnav").addEventListener("click", e => { const b = e.target.closest("[data-go]"); if (b && !b.classList.contains("on")) go(b.dataset.go); });
@@ -1607,6 +1688,8 @@ function showView(v, keepFilters) {
   if (v === "gaps") loadGaps();
   if (v === "upcoming") loadUpcoming();
   if (v === "rate") loadRate();
+  if (v === "taste") loadTaste();
+  if (v === "tonight") loadTonight();
   if (v === "history") loadHidden();
   if (v === "settings") loadSettings();
   if (v === "setup") loadSetup();

@@ -275,6 +275,37 @@ def commit():
     conn().commit()
 
 
+def prune_cache(max_age_days=90, meta_days=30):
+    """Drop old unreferenced TMDB records and stale person/collection caches, then run PRAGMA optimize."""
+    now = int(time.time())
+    cutoff = now - max_age_days * 86400
+    c = conn()
+    cur = c.execute(
+        "DELETE FROM tmdb WHERE fetched_at < ?"
+        " AND tmdb_id NOT IN (SELECT tmdb_id FROM library)"
+        " AND tmdb_id NOT IN (SELECT tmdb_id FROM recs)"
+        " AND tmdb_id NOT IN (SELECT tmdb_id FROM watchlist)"
+        " AND tmdb_id NOT IN (SELECT tmdb_id FROM feedback)",
+        (cutoff,),
+    )
+    deleted = cur.rowcount
+    meta_cutoff = now - meta_days * 86400
+    stale_meta = []
+    for r in c.execute("SELECT key, value FROM meta WHERE key LIKE 'person_%' OR key LIKE 'coll_%'"):
+        try:
+            d = json.loads(r["value"])
+            if isinstance(d, dict) and (d.get("at") or 0) < meta_cutoff:
+                stale_meta.append(r["key"])
+        except Exception:
+            pass
+    if stale_meta:
+        c.executemany("DELETE FROM meta WHERE key=?", [(k,) for k in stale_meta])
+        deleted += len(stale_meta)
+    c.execute("PRAGMA optimize")
+    c.commit()
+    return deleted
+
+
 # ---------- imdb ----------
 
 def imdb_replace(rows_iter):

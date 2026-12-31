@@ -13,7 +13,7 @@ from . import config
 
 COOKIE = "filmhound_session"
 DAYS = 30
-OPEN_PATHS = ("/login", "/api/login", "/static/", "/favicon.ico", "/api/health")
+OPEN_PATHS = ("/login", "/api/login", "/static/", "/favicon.ico", "/api/health", "/api/webhook/")
 
 
 def enabled():
@@ -103,9 +103,10 @@ def set_cookie(response, request, user):
 
 
 async def middleware(request: Request, call_next):
-    if not enabled() or request.url.path.startswith(OPEN_PATHS) or valid(request.cookies.get(COOKIE, "")):
+    path = request.url.path
+    if not enabled() or path.startswith(OPEN_PATHS) or valid(request.cookies.get(COOKIE, "")):
         return await call_next(request)
-    if request.url.path.startswith("/api/"):
+    if path.startswith("/api/"):
         return JSONResponse({"detail": "Please sign in"}, status_code=401)
     return RedirectResponse("/login")
 

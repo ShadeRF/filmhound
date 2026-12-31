@@ -33,15 +33,68 @@ def split_key(key):
 
 # ======================= Plex =======================
 
+_PLEX_SWITCH_CACHE = {}   # (admin_token, user, pin) -> (switched_token, fetched_at)
+
+
 class Plex:
-    def __init__(self, url, token, libraries=None):
+    def __init__(self, url, token, libraries=None, user="", pin=""):
         if not url or not token:
             raise APIError("PLEX_URL and PLEX_TOKEN must be set")
         self.url = url
         self.libraries = libraries or []
+        self._admin_token = token
+        self.user = (user or "").strip()
         self.s = KeySession()   # drops the key if the server redirects elsewhere
         self.s.headers.update({**UA, "Accept": "application/json", "X-Plex-Token": token,
                                "X-Plex-Client-Identifier": "filmhound-recs", "X-Plex-Product": "Filmhound"})
+        if self.user:
+            self._switch_user(self.user, pin or "")
+
+    def _plextv_headers(self):
+        return {**UA, "Accept": "application/json", "X-Plex-Token": self._admin_token,
+                "X-Plex-Client-Identifier": "filmhound-recs", "X-Plex-Product": "Filmhound"}
+
+    def home_users(self):
+        """Plex Home / managed users on this account. Returns [] if plex.tv isn't reachable."""
+        try:
+            r = requests.get("https://plex.tv/api/v2/home/users", headers=self._plextv_headers(), timeout=15)
+            if r.status_code == 401:
+                raise APIError("Plex rejected the token (401)")
+            r.raise_for_status()
+            users = r.json().get("users") or []
+            return [{"id": str(u["id"]), "title": u.get("title") or u.get("username") or "",
+                     "admin": bool(u.get("admin")), "protected": bool(u.get("protected"))} for u in users if u.get("id")]
+        except APIError:
+            raise
+        except Exception:
+            return []
+
+    def _switch_user(self, user, pin=""):
+        ck = (self._admin_token, user.lower(), pin)
+        hit = _PLEX_SWITCH_CACHE.get(ck)
+        if hit and time.time() - hit[1] < 3600:
+            self.s.headers["X-Plex-Token"] = hit[0]
+            return
+        uid = user
+        if not uid.isdigit():
+            users = self.home_users()
+            match = next((u for u in users if u["title"].lower() == user.lower()), None)
+            if not match:
+                raise APIError(f"Couldn't find Plex Home user '{user}'")
+            uid = match["id"]
+        params = {"pin": pin} if pin else {}
+        r = requests.post(f"https://plex.tv/api/v2/home/users/{uid}/switch", headers=self._plextv_headers(),
+                          params=params, timeout=15)
+        if r.status_code in (401, 403):
+            raise APIError("Plex rejected the Home user PIN or token")
+        if r.status_code == 404:
+            raise APIError(f"Couldn't find Plex Home user '{user}'")
+        r.raise_for_status()
+        tok = r.json().get("authToken")
+        if not tok:
+            raise APIError("Plex didn't return a token for that Home user")
+        _PLEX_SWITCH_CACHE[ck] = (tok, time.time())
+        self.s.headers["X-Plex-Token"] = tok
 
     def _get(self, path, **params):
         r = self.s.get(self.url + path, params=params, timeout=60)
@@ -125,6 +178,58 @@ class Plex:
         r = self.s.post(self.url + "/library/collections", params={"type": plex_type, "title": title, "smart": 0,
                                                                    "sectionId": section, "uri": uri}, timeout=60)
         r.raise_for_status()
+
+    def cloud_watchlist(self):
+        """Items on this user's Plex Cloud Watchlist (discover.provider.plex.tv).
+        Returns [{"key": int, "title": str, "discover_key": str}]."""
+        headers = {**UA, "Accept": "application/json", "X-Plex-Token": self.s.headers["X-Plex-Token"],
+                   "X-Plex-Client-Identifier": "filmhound-recs", "X-Plex-Product": "Filmhound"}
+        out, start, size = [], 0, 200
+        while True:
+            r = requests.get("https://discover.provider.plex.tv/library/sections/watchlist/all",
+                             headers=headers, params={"includeGuids": 1, "X-Plex-Container-Start": start,
+                                                      "X-Plex-Container-Size": size}, timeout=30)
+            if r.status_code == 401:
+                raise APIError("Plex rejected the token for Watchlist")
+            r.raise_for_status()
+            mc = r.json().get("MediaContainer", {})
+            items = mc.get("Metadata") or []
+            for m in items:
+                media = "tv" if m.get("type") == "show" else "movie"
+                guids = parse_plex_guids(m)
+                if guids.get("tmdb_id"):
+                    out.append({"key": key_for(media, guids["tmdb_id"]), "title": m.get("title") or "",
+                                "discover_key": m.get("ratingKey") or ""})
+            start += len(items)
+            if not items or start >= mc.get("totalSize", mc.get("size", 0)):
+                break
+        return out
+
+    def cloud_watchlist_set(self, discover_key, on=True, title=None, media="movie"):
+        """Add or remove an item on Plex Cloud Watchlist."""
+        headers = {**UA, "Accept": "application/json", "X-Plex-Token": self.s.headers["X-Plex-Token"],
+                   "X-Plex-Client-Identifier": "filmhound-recs", "X-Plex-Product": "Filmhound"}
+        rk = discover_key
+        if not rk and title:
+            r = requests.get("https://discover.provider.plex.tv/library/search",
+                             headers=headers, params={"query": title, "limit": 5, "searchTypes": "movies,tv"}, timeout=15)
+            if r.ok:
+                want = "show" if media == "tv" else "movie"
+                for sr in (r.json().get("MediaContainer", {}).get("SearchResults") or []):
+                    for hit in (sr.get("SearchResult") or []):
+                        m = hit.get("Metadata") or {}
+                        if m.get("type") == want and (m.get("title") or "").lower() == title.lower():
+                            rk = m.get("ratingKey")
+                            break
+                    if rk:
+                        break
+        if not rk:
+            return None
+        action = "addToWatchlist" if on else "removeFromWatchlist"
+        r = requests.put(f"https://discover.provider.plex.tv/actions/{action}",
+                         headers=headers, params={"ratingKey": rk}, timeout=15)
+        r.raise_for_status()
+        return rk
 
 
 def parse_plex_guids(m):

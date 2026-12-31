@@ -210,17 +210,46 @@ def test_signing_out_ends_that_session_only():
         c.cookies.clear()
 
 
-def test_login_limit_counts_everyone_together():
-    """From the LAN or behind a proxy, a visitor can claim a new address for every guess."""
+def test_many_wrong_passwords_slow_everyone_down_without_locking_you_out(monkeypatch):
+    """From the LAN or behind a proxy, a visitor can claim a new address for every guess. Past the overall limit,
+    password checks take turns after a pause, but the right password still gets in."""
+    import asyncio
     security._fails.clear()
     config.save({"AUTH_USERNAME": "matt", "AUTH_PASSWORD_HASH": auth.hash_password("correct horse")})
     try:
         for i in range(security.MAX_FAILS_TOTAL):
             assert security.login_attempt(f"10.9.{i // 250}.{i % 250}")
-        assert not security.login_attempt("10.200.0.1") and security.login_blocked("10.200.0.1")
+        assert security.over_total() and security.login_attempt("10.200.0.1"), "a new address was locked out"
+        slept = []
+        real_sleep = asyncio.sleep
+
+        async def fake_sleep(sec):
+            slept.append(sec)
+            await real_sleep(0)
+        monkeypatch.setattr(security.asyncio, "sleep", fake_sleep)
+        assert asyncio.run(security.check_login("correct horse")) is True
+        assert security.SLOW_DELAY in slept, "checks weren't slowed down"
+        security._fails.clear()
+        slept.clear()
+        assert asyncio.run(security.check_login("nope")) is False and not slept   # normally: no pause
     finally:
         security._fails.clear()
         config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
+
+
+def test_current_password_cant_be_guessed_from_a_signed_in_browser():
+    security._fails.clear()
+    config.save({"AUTH_USERNAME": "matt", "AUTH_PASSWORD_HASH": auth.hash_password("correct horse")})
+    try:
+        signed_in = {"cookie": f"{auth.COOKIE}={auth.make_token('matt')}", **APP}
+        for _ in range(security.MAX_FAILS):
+            assert c.post("/api/auth", json={"enabled": False, "current_password": "guess"}, headers=signed_in).status_code == 403
+        r = c.post("/api/auth", json={"enabled": False, "current_password": "correct horse"}, headers=signed_in)
+        assert r.status_code == 429 and auth.enabled()
+    finally:
+        security._fails.clear()
+        config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
+        c.cookies.clear()
 
 
 def test_login_throttle_and_password_change_signs_out():

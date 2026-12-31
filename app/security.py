@@ -1,6 +1,7 @@
 """Security helpers shared by the web app: headers, cross-site request blocking, checking the address the app
 was reached by, login throttling, secret redaction for logs and error messages, keeping saved keys on their own
 server, and size-limited uploads."""
+import asyncio
 import html
 import ipaddress
 import logging
@@ -12,6 +13,7 @@ from urllib.parse import urlparse
 import requests
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from urllib3.util import parse_url
 
 from . import config
@@ -127,8 +129,12 @@ _fails_lock = threading.Lock()
 MAX_FAILS, WINDOW = 8, 15 * 60
 # Wrong passwords from everyone together. Behind a trusted proxy (or from the LAN, which is trusted by default)
 # a visitor can claim any address, so the per-address limit alone could be dodged by changing it every guess.
+# Past this many, password checks take turns, one at a time after a pause, instead of being refused: guessing
+# stays slow, and nobody can lock you out just by getting the password wrong on purpose.
 MAX_FAILS_TOTAL = 40
+SLOW_DELAY = 5
 _ALL = "*all*"
+_slow_lane = asyncio.Lock()
 
 
 def client_ip(request: Request):
@@ -143,16 +149,30 @@ def _recent(key, now):
 
 def login_blocked(ip):
     with _fails_lock:
-        now = time.time()
-        return len(_recent(ip, now)) >= MAX_FAILS or len(_recent(_ALL, now)) >= MAX_FAILS_TOTAL
+        return len(_recent(ip, time.time())) >= MAX_FAILS
+
+
+def over_total():
+    with _fails_lock:
+        return len(_recent(_ALL, time.time())) >= MAX_FAILS_TOTAL
+
+
+async def check_login(password):
+    """Check a password off the event loop; one at a time, after a pause, while there are many wrong ones about."""
+    from . import auth
+    if over_total():
+        async with _slow_lane:
+            await asyncio.sleep(SLOW_DELAY)
+            return await run_in_threadpool(auth.check_password, password, config.AUTH_PASSWORD_HASH)
+    return await run_in_threadpool(auth.check_password, password, config.AUTH_PASSWORD_HASH)
 
 
 def login_attempt(ip):
     """Count an attempt before checking the password, so many at once can't all slip past the limit.
-    Returns False when the limit is already reached. login_ok() takes the attempt back after a right password."""
+    Returns False when this address has reached its limit. login_ok() takes the attempt back after a right password."""
     with _fails_lock:
         now = time.time()
-        if len(_recent(ip, now)) >= MAX_FAILS or len(_recent(_ALL, now)) >= MAX_FAILS_TOTAL:
+        if len(_recent(ip, now)) >= MAX_FAILS:
             return False
         if len(_fails) > 1000:   # forget addresses whose failures are all old, so the list can't grow without end
             for old in [k for k, v in _fails.items() if k != _ALL and (not v or now - v[-1] >= WINDOW)]:

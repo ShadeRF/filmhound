@@ -1033,7 +1033,7 @@ async def login(body: LoginBody, request: Request, response: Response):
     if not security.login_attempt(ip):   # counted before checking, so many at once can't all get a try
         raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
     # the password is always checked, even for a wrong username, so the time taken doesn't reveal the username
-    right = await run_in_threadpool(auth.check_password, body.password, config.AUTH_PASSWORD_HASH)
+    right = await security.check_login(body.password)
     if not (right and hmac.compare_digest(body.username.encode(), config.AUTH_USERNAME.encode())):
         await asyncio.sleep(1)   # slows guessing without holding up the rest of the app
         raise HTTPException(401, "Wrong username or password")
@@ -1060,8 +1060,14 @@ class AuthBody(BaseModel):
 def set_auth(body: AuthBody, request: Request, response: Response):
     """Turn sign-in on (with a new username/password), change it, or turn it off. Once it's on, any change needs the
     current password, so someone using a signed-in browser (or a page acting through it) can't take the app over."""
-    if auth.enabled() and not auth.check_password(body.current_password, config.AUTH_PASSWORD_HASH):
-        raise HTTPException(403, "Enter your current password to change sign-in")
+    if auth.enabled():
+        ip = security.client_ip(request)   # same limit as signing in, so the current password can't be guessed here
+        if not security.login_attempt(ip):
+            raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
+        if not auth.check_password(body.current_password, config.AUTH_PASSWORD_HASH):
+            time.sleep(1)
+            raise HTTPException(403, "Enter your current password to change sign-in")
+        security.login_ok(ip)
     if not body.enabled:
         config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
         return {"ok": True, "auth": False}

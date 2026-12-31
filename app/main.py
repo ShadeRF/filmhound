@@ -1029,6 +1029,8 @@ class LoginBody(BaseModel):
 async def login(body: LoginBody, request: Request, response: Response):
     if not auth.enabled():
         return {"ok": True}
+    if security.queue_full():   # turned away before counting, so it never counts against you
+        raise HTTPException(429, "Too many sign-in attempts right now. Try again in a minute.")
     ip = security.client_ip(request)
     if not security.login_attempt(ip):   # counted before checking, so many at once can't all get a try
         raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
@@ -1062,10 +1064,13 @@ async def set_auth(body: AuthBody, request: Request, response: Response):
     current password, so someone using a signed-in browser (or a page acting through it) can't take the app over.
     The current password gets the same limits as signing in, plus one for the account whatever address is claimed."""
     if auth.enabled():
+        if security.queue_full():   # turned away before counting, so it never counts against you
+            raise HTTPException(429, "Too many sign-in attempts right now. Try again in a minute.")
         ip = security.client_ip(request)
-        if not security.change_attempt(ip):
+        allowed, slow = security.change_attempt(ip)
+        if not allowed:
             raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-        if not await security.check_login(body.current_password):
+        if not await security.check_login(body.current_password, slow=slow):
             await asyncio.sleep(1)
             raise HTTPException(403, "Enter your current password to change sign-in")
         security.change_ok(ip)

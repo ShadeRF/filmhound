@@ -135,8 +135,10 @@ MAX_FAILS_TOTAL = 40
 SLOW_DELAY = 5
 MAX_WAITING = 20     # checks queued for their turn; past this, "try again in a minute" rather than an endless queue
 KEEP = 200           # remembered attempts per address (only the count within the window matters)
-_ALL = "*all*"
-CHANGE = "*change*"  # changing sign-in: one account, so one limit, whatever address a request claims
+# Counters that aren't addresses are tuples, so no address a request claims (proxies pass on whatever text they're
+# given) can ever land in them.
+_ALL = ("everyone",)
+CHANGE = ("changing sign-in",)  # one account, so one counter, whatever address a request claims
 _slow_lane = asyncio.Lock()
 _waiting = 0
 
@@ -161,16 +163,18 @@ def _remember(ip, now):
 
 
 def change_attempt(ip):
-    """Changing sign-in needs the current password: the same limit as signing in for this address, plus one for
-    the account itself, so claiming a new address for every guess doesn't help."""
+    """Changing sign-in needs the current password: the same limit as signing in for this address. Returns
+    (allowed, slow): past the account's own limit the check is slowed, never refused, so someone guessing can't
+    stop you from changing the password (which is how you sign everyone else out)."""
     if not login_attempt(ip):
-        return False
+        return False, False
     with _fails_lock:
         now = time.time()
-        if len(_recent(CHANGE, now)) >= MAX_FAILS:
-            return False
-        _fails.setdefault(CHANGE, []).append(now)
-        return True
+        slow = len(_recent(CHANGE, now)) >= MAX_FAILS
+        lst = _fails.setdefault(CHANGE, [])
+        lst.append(now)
+        del lst[:-KEEP]
+        return True, slow
 
 
 def change_ok(ip):
@@ -184,16 +188,22 @@ def login_blocked(ip):
         return len(_recent(ip, time.time())) >= MAX_FAILS
 
 
+def queue_full():
+    """True when checks are being slowed and the line of waiting ones is full. Asked before counting an attempt,
+    so being turned away here never counts against you."""
+    return _waiting >= MAX_WAITING and over_total()
+
+
 def over_total():
     with _fails_lock:
         return len(_recent(_ALL, time.time())) >= MAX_FAILS_TOTAL
 
 
-async def check_login(password):
+async def check_login(password, slow=False):
     """Check a password off the event loop; one at a time, after a pause, while there are many wrong ones about."""
     global _waiting
     from . import auth
-    if over_total():
+    if slow or over_total():
         if _waiting >= MAX_WAITING:
             raise HTTPException(429, "Too many sign-in attempts right now. Try again in a minute.")
         _waiting += 1   # only ever changed on the event loop, so no lock is needed

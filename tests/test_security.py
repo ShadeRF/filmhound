@@ -246,13 +246,20 @@ def test_current_password_cant_be_guessed_from_a_signed_in_browser():
             assert c.post("/api/auth", json={"enabled": False, "current_password": "guess"}, headers=signed_in).status_code == 403
         r = c.post("/api/auth", json={"enabled": False, "current_password": "correct horse"}, headers=signed_in)
         assert r.status_code == 429 and auth.enabled()
-        # claiming a new address for every guess doesn't help: changing sign-in has one limit for the account
+        # claiming a new address for every guess doesn't help: past the account's own limit, checks are slowed,
+        # but never refused, so whoever is guessing can't stop you changing the password
         security._fails.clear()
         for i in range(security.MAX_FAILS):
-            assert security.change_attempt(f"10.7.0.{i}")
-        assert not security.change_attempt("10.7.1.1")
+            assert security.change_attempt(f"10.7.0.{i}") == (True, False)
+        assert security.change_attempt("10.7.1.1") == (True, True)
         security.change_ok("10.7.1.1")
-        assert security.change_attempt("10.7.1.2"), "a right password should clear the account's limit"
+        assert security.change_attempt("10.7.1.2") == (True, False), "a right password should clear the account's limit"
+        # no claimed address can land in the shared counters
+        security._fails.clear()
+        for fake in ("*change*", "*all*", "('changing sign-in',)", "changing sign-in", "everyone"):
+            for _ in range(security.MAX_FAILS):
+                security.login_failed(fake)
+        assert security.change_attempt("10.7.2.1") == (True, False)
     finally:
         security._fails.clear()
         config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
@@ -272,6 +279,11 @@ def test_slow_lane_has_a_limit_and_memory_is_bounded():
             raise AssertionError("joined a full queue")
         except m.HTTPException as e:
             assert e.status_code == 429 and "minute" in e.detail
+            # turned away at the door: that doesn't count as a wrong password
+            before = len(security._fails.get("testclient", []))
+            r = c.post("/api/login", json={"username": "matt", "password": "correct horse"})
+            assert r.status_code == 429 and "minute" in r.json()["detail"]
+            assert len(security._fails.get("testclient", [])) == before
         finally:
             security._waiting = 0
         for _ in range(security.KEEP * 3):

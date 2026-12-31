@@ -594,6 +594,9 @@ details.fold > summary:focus-visible, details.adv > summary:focus-visible { outl
 @media (max-width: 860px) { .subnav:not([hidden]) { padding: 0 12px 10px; } }
 /* wide screens: the top bar stays on one line (the sync status gives way first), with room for the Up next tab */
 @media (min-width: 1240px) { .bar { flex-wrap: nowrap; } .bar > :not(.status) { flex-shrink: 0; } .status { min-width: 0; } }
+/* one row from 1240px: with wider fonts (Linux) and the Taste button it can be a little too long, so the search
+   box gives up some width instead of pushing the settings button off the edge */
+@media (min-width: 1240px) { .bar > .gsearch { flex-shrink: 1; min-width: 120px; } }
 @media (min-width: 1240px) and (max-width: 1400px) { .gsearch { width: 180px; } }
 /* phones: a list page's own buttons (All / Collections / Directors) go under its title instead of off the edge */
 @media (max-width: 560px) { .list-head { flex-wrap: wrap; align-items: flex-start; } }

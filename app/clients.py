@@ -83,13 +83,17 @@ class Plex:
                 raise APIError(f"Couldn't find Plex Home user '{user}'")
             uid = match["id"]
         params = {"pin": pin} if pin else {}
-        r = requests.post(f"https://plex.tv/api/v2/home/users/{uid}/switch", headers=self._plextv_headers(),
-                          params=params, timeout=15)
+        try:   # the PIN is in the address: never let an error repeat it (into a message or the logs)
+            r = requests.post(f"https://plex.tv/api/v2/home/users/{uid}/switch", headers=self._plextv_headers(),
+                              params=params, timeout=15)
+        except requests.RequestException:
+            raise APIError("Couldn't reach plex.tv to switch to the Plex Home user") from None
         if r.status_code in (401, 403):
             raise APIError("Plex rejected the Home user PIN or token")
         if r.status_code == 404:
             raise APIError(f"Couldn't find Plex Home user '{user}'")
-        r.raise_for_status()
+        if not r.ok:
+            raise APIError(f"plex.tv answered {r.status_code} when switching to the Plex Home user")
         tok = r.json().get("authToken")
         if not tok:
             raise APIError("Plex didn't return a token for that Home user")

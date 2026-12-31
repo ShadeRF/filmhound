@@ -249,7 +249,7 @@ def login_ok(ip):
 
 # ------------------------------------------------------------------ secrets in logs and errors
 
-_QUERY_SECRET = re.compile(r"((?:api_key|apikey|token|X-Plex-Token|access_token|refresh_token|password|\bcode)=)[^&\s'\"]+", re.I)
+_QUERY_SECRET = re.compile(r"((?:api_key|apikey|token|X-Plex-Token|access_token|refresh_token|password|\bcode|\bpin)=)[^&\s'\"]+", re.I)
 
 
 def redact(text):

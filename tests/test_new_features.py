@@ -101,3 +101,39 @@ def test_plex_home_user_switch():
         p.return_value = MagicMock(status_code=200, json=lambda: {"authToken": "alex-token"})
         plex = Plex("http://plex:32400", "admin-token", user="Alex")
         assert plex.s.headers["X-Plex-Token"] == "alex-token"
+
+
+def test_webhooks_only_count_your_own_plays_and_ratings():
+    """Plex sends webhooks for everyone who plays from your server; only yours (or the chosen Home user's) count."""
+    keep = config.PLEX_USER
+    try:
+        config.save({"PLEX_USER": ""})
+        assert m._webhook_is_mine({"user": True, "Account": {"id": 1, "title": "me"}})
+        assert not m._webhook_is_mine({"user": False, "Account": {"id": 7, "title": "flatmate"}})
+        assert m._webhook_is_mine({"event": "custom"}), "payloads without Plex's fields (Tautulli) are trusted"
+        config.save({"PLEX_USER": "Kid"})
+        assert m._webhook_is_mine({"user": False, "Account": {"id": 9, "title": "kid"}})
+        assert not m._webhook_is_mine({"user": True, "Account": {"id": 1, "title": "me"}})
+    finally:
+        config.save({"PLEX_USER": keep})
+    assert m._webhook_rating({"rating": 8}) == 8.0
+    for bad in (float("nan"), float("inf"), -1, 11, "x", None):
+        assert m._webhook_rating({"rating": bad}) is None, bad
+
+
+def test_secrets_stay_out_of_alert_and_plex_home_errors():
+    from app import security
+    from app.clients import APIError
+    with patch("app.notify.requests.post", return_value=MagicMock(ok=False, status_code=404)):
+        try:
+            notify.send("Hello", ["x"], url="https://discord.com/api/webhooks/123/secret-webhook-token")
+            raise AssertionError("a failed alert looked sent")
+        except APIError as e:
+            assert "secret-webhook-token" not in str(e) and "Discord answered 404" in str(e)
+    import requests
+    with patch("app.notify.requests.post", side_effect=requests.ConnectionError("POST https://ntfy.sh/private-topic failed")):
+        try:
+            notify.send("Hello", ["x"], url="https://ntfy.sh/private-topic")
+        except APIError as e:
+            assert "private-topic" not in str(e) and e.__cause__ is None
+    assert "1234" not in security.redact("POST https://plex.tv/api/v2/home/users/5/switch?pin=1234 failed")

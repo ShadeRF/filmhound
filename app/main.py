@@ -1219,6 +1219,28 @@ def rotate_webhook_token():
     return {"ok": True, "token": tok}
 
 
+def _webhook_is_mine(payload):
+    """Plex sends webhooks for everyone who plays from your server. Only your own plays and ratings (or those of the
+    Plex Home user chosen in Settings) should shape your picks. Plex marks events from the account that set up the
+    webhook with "user": true. Payloads without Plex's fields (Tautulli's are whatever you configure) are trusted."""
+    acct = payload.get("Account") or {}
+    if not acct and "user" not in payload:
+        return True
+    if config.PLEX_USER:
+        want = config.PLEX_USER.strip().lower()
+        return want in (str(acct.get("id", "")).strip().lower(), str(acct.get("title", "")).strip().lower())
+    return payload.get("user") is True
+
+
+def _webhook_rating(payload):
+    """Plex's 0-10 rating, or None if it isn't a real number in range."""
+    try:
+        r = float(payload.get("rating"))
+    except (TypeError, ValueError):
+        return None
+    return r if math.isfinite(r) and 0 <= r <= 10 else None
+
+
 @app.post("/api/webhook/{token}")
 async def incoming_webhook(token: str, request: Request):
     """Receive Plex, Tautulli, Radarr or Sonarr webhooks to update watch/library state between nightly syncs."""
@@ -1244,7 +1266,7 @@ async def incoming_webhook(token: str, request: Request):
     changed = False
     # Plex webhook: media.scrobble / media.rate / library.new
     meta = payload.get("Metadata") or {}
-    if meta and event in ("media.scrobble", "media.rate", "library.new"):
+    if meta and event in ("media.scrobble", "media.rate", "library.new") and (event == "library.new" or _webhook_is_mine(payload)):
         rk = str(meta.get("ratingKey") or "")
         lib = db.library()
         hit = next((r for r in lib if rk and str(r.get("plex_key") or "") == rk), None)
@@ -1253,8 +1275,8 @@ async def incoming_webhook(token: str, request: Request):
                 db.conn().execute("UPDATE library SET view_count = COALESCE(view_count, 0) + 1, last_viewed_at = ? WHERE tmdb_id = ?",
                                   (int(time.time()), hit["tmdb_id"]))
                 db.commit(); db.bump(); changed = True
-            elif event == "media.rate" and payload.get("rating") is not None:
-                db.set_library_rating(hit["tmdb_id"], float(payload["rating"])); changed = True
+            elif event == "media.rate" and _webhook_rating(payload) is not None:
+                db.set_library_rating(hit["tmdb_id"], _webhook_rating(payload)); changed = True
         else:
             from .clients import parse_plex_guids
             guids = parse_plex_guids(meta)

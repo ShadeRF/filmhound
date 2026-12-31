@@ -161,6 +161,18 @@ def init():
     if "source" not in fcols:
         c.execute("ALTER TABLE feedback ADD COLUMN source TEXT")
     c.commit()
+    _private_files()
+
+
+def _private_files():
+    """Your watch history and sign-in records: readable by the app only, like settings.json. SQLite gives the
+    -wal and -shm files it creates the main file's permissions, so this keeps holding."""
+    for p in (path(), path() + "-wal", path() + "-shm"):
+        try:
+            if os.path.exists(p):
+                os.chmod(p, 0o600)
+        except OSError:
+            pass   # a filesystem that doesn't do permissions
 
 
 def _get_meta(key):
@@ -181,6 +193,12 @@ def set_meta(key, value):
     conn().commit()
     if key.startswith(("model_", "taste_")):
         bump()
+    elif key in EXCLUSION_META:   # what "More picks" leaves out is built from these: read them again next time
+        bump(keep=SYNC_DATA)
+
+
+# Lists of titles kept out of picks (requested, in Radarr or Sonarr), read by discover.excluded_keys()
+EXCLUSION_META = ("seerr_block", "seerr_requested", "radarr_ids", "sonarr_keys")
 
 
 # ---------- library ----------
@@ -267,25 +285,38 @@ def imdb_replace(rows_iter):
         raise ValueError("IMDb sent an empty ratings file")
     c = conn()
     c.commit()                    # finish earlier work so a rollback below only undoes this swap
+    # Filled into a separate table a chunk at a time, each chunk its own short write, so ratings, hides and the
+    # watchlist aren't held up for the whole download (the rows arrive as it streams in). The old table keeps
+    # answering until the very end, when one quick swap replaces it.
+    # Rebuilt each time: installs from before 0.10.2 get the compact layout (each id stored once, not twice).
     try:
-        c.execute("BEGIN")        # explicit, so rebuilding the table is part of the swap and rolls back with it
-        # Rebuilt each time: installs from before 0.10.2 get the compact layout (each id stored once, not twice).
-        c.execute("DROP TABLE IF EXISTS imdb_ratings")
-        c.execute("CREATE TABLE imdb_ratings (imdb_id TEXT PRIMARY KEY, rating REAL, votes INTEGER) WITHOUT ROWID")
+        c.execute("DROP TABLE IF EXISTS imdb_ratings_new")
+        c.execute("CREATE TABLE imdb_ratings_new (imdb_id TEXT PRIMARY KEY, rating REAL, votes INTEGER) WITHOUT ROWID")
+        c.commit()
         batch, n = [first], 0
         for row in rows:
             batch.append(row)
             if len(batch) >= 50000:
-                c.executemany("INSERT OR REPLACE INTO imdb_ratings VALUES (?, ?, ?)", batch)
+                c.executemany("INSERT OR REPLACE INTO imdb_ratings_new VALUES (?, ?, ?)", batch)
+                c.commit()
                 n += len(batch)
                 batch = []
         if batch:
-            c.executemany("INSERT OR REPLACE INTO imdb_ratings VALUES (?, ?, ?)", batch)
+            c.executemany("INSERT OR REPLACE INTO imdb_ratings_new VALUES (?, ?, ?)", batch)
             n += len(batch)
+        if not c.in_transaction:   # the swap below must happen all at once (a last batch may have opened one already)
+            c.execute("BEGIN")
+        c.execute("DROP TABLE IF EXISTS imdb_ratings")
+        c.execute("ALTER TABLE imdb_ratings_new RENAME TO imdb_ratings")
         c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('imdb_count', ?)", (json.dumps(n),))
         c.commit()
     except BaseException:
         c.rollback()
+        try:   # the half-filled copy goes; the old ratings were never touched
+            c.execute("DROP TABLE IF EXISTS imdb_ratings_new")
+            c.commit()
+        except Exception:
+            pass
         raise
     bump()
 

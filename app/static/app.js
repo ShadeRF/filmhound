@@ -1,5 +1,10 @@
 
 const IMG = "https://image.tmdb.org/t/p/";
+// A TMDB image address, only when the path looks like one ("/abc123.jpg"): it goes into src and CSS url(), where a
+// stray quote or bracket could break out.
+const tmdbImg = (size, path) => typeof path === "string" && /^\/[\w.-]+$/.test(path) ? IMG + size + path : "";
+// Only web addresses become links: never javascript: or anything else from outside data.
+const webUrl = u => typeof u === "string" && /^https?:\/\//i.test(u) ? u : "";
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let media = "movie", view = "home", items = [], total = 0, offset = 0, current = null, lastStatus = {};
@@ -14,7 +19,7 @@ function toast(msg, action) {
 }
 const STALE = `${document.title} was updated, but the server is still running the old version. Restart the container (Compose Down, then Compose Up) to finish.`;
 async function api(path, opts = {}) {
-  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", "X-Hound": "1", ...(opts.headers || {}) } });
   const body = await r.json().catch(() => ({}));
   // A 404 for an endpoint the page knows about means new files were copied in but the server
   // process wasn't restarted, so the page is newer than the code that's running.
@@ -309,7 +314,7 @@ function myLogos(r, n = 2) {
 function card(r, opt = {}) {
   REG.set(r.key, r);
   if (r.watchlist) WL.add(r.key);
-  const poster = r.poster_path ? `style="background-image:url(${IMG}w342${r.poster_path})"` : "";
+  const poster = r.poster_path ? `style="background-image:url(${tmdbImg("w342", r.poster_path)})"` : "";
   const rating = r.imdb_rating ? `IMDb ${r.imdb_rating}` : r.tmdb_rating ? `★ ${(+r.tmdb_rating).toFixed(1)}` : "";
   const seasons = r.media === "tv" && r.seasons ? `${r.seasons} season${r.seasons > 1 ? "s" : ""}` : "";
   const seeds = normSeeds(r), watched = seeds.filter(x => WATCHED.includes(x.kind)), pick = watched.length ? watched : seeds;
@@ -324,7 +329,7 @@ function card(r, opt = {}) {
   const logos = myLogos(r);
   return `<div class="card${opt.dim ? " dim" : ""}" data-key="${r.key}" tabindex="0">
     <div class="poster" ${poster}>${r.poster_path ? "" : `<span>${esc(r.title)}</span>`}
-      ${logos.length ? `<div class="plogos">${logos.map(x => `<img src="${IMG}w92${x.logo}" alt="${esc(x.name)}" title="On ${esc(x.name)}">`).join("")}</div>` : ""}
+      ${logos.length ? `<div class="plogos">${logos.map(x => `<img src="${tmdbImg("w92", x.logo)}" alt="${esc(x.name)}" title="On ${esc(x.name)}">`).join("")}</div>` : ""}
     </div>
     ${badge}
     ${opt.noHide ? "" : `<button class="quick" title="Not interested" data-hide="${r.key}">${ICON.hide}</button>`}
@@ -348,7 +353,7 @@ function emptyState() {
   }
   if (s.configured === false) return `<div class="empty"><h3>Almost there</h3>Connect Plex and TMDB in <a class="link accent" href="#/settings">Settings</a> to build your recommendations.</div>`;
   if (s.error) return `<div class="empty"><h3>Sync failed</h3>${esc(s.error)}<div class="live">Fix the setting and click Sync now.</div></div>`;
-  if (anyFilter()) return `<div class="empty"><h3>Nothing matches these filters</h3>Try loosening them, or <button class="link accent" onclick="F=blankF();changed(true)">clear all filters</button>.</div>`;
+  if (anyFilter()) return `<div class="empty"><h3>Nothing matches these filters</h3>Try loosening them, or <button class="link accent" data-act="clearFilters">clear all filters</button>.</div>`;
   if (media === "tv" && s.show_count === 0) return `<div class="empty"><h3>No TV shows found in Plex</h3>Filmhound reads every TV library unless you limit it in Settings.</div>`;
   if (view === "library") return `<div class="empty"><h3>You've watched everything you own</h3>Impressive. Or run a sync if you've added titles since.</div>`;
   return `<div class="empty"><h3>No recommendations yet</h3>Click the sync button up top to read your Plex library.</div>`;
@@ -463,9 +468,10 @@ const starText = r10 => { const v = Math.round(r10 || 0); return "★".repeat(Ma
 function plexLink(r) {
   const s = lastStatus;
   if (!r.plex_key || !s.plex_url || !s.plex_machine) return null;
-  return `${s.plex_url}/web/index.html#!/server/${s.plex_machine}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}`;
+  if (!webUrl(s.plex_url)) return null;
+  return `${s.plex_url}/web/index.html#!/server/${encodeURIComponent(s.plex_machine)}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}`;
 }
-const svcIcon = (url, name) => url ? `<img class="svc" src="${esc(url)}/favicon.ico" alt="" onerror="this.remove()">` : "";
+const svcIcon = (url, name) => url ? `<img class="svc" src="${esc(url)}/favicon.ico" alt="" data-fallback="remove">` : "";
 function providerRows(p) {
   if (!p) return "";
   const mine = new Set(lastStatus.my_provider_ids || []);
@@ -475,7 +481,7 @@ function providerRows(p) {
   const seen = new Set();
   return `<div class="sec"><h4>Where to watch</h4>${rows.map(([label, l]) => `<div class="prow"><span class="plabel">${label}</span>${l.filter(x => {
       const k = label + x.id; if (seen.has(k)) return false; seen.add(k); return true; }).map(x =>
-      `<a class="prov ${mine.has(String(x.id)) ? "mine" : ""}" ${p.link ? `href="${esc(p.link)}" target="_blank" rel="noopener"` : ""} title="${esc(x.name)}${mine.has(String(x.id)) ? " (yours)" : ""}"><img src="${IMG}w92${x.logo}" alt="${esc(x.name)}"></a>`).join("")}</div>`).join("")}
+      `<a class="prov ${mine.has(String(x.id)) ? "mine" : ""}" ${webUrl(p.link) ? `href="${esc(webUrl(p.link))}" target="_blank" rel="noopener"` : ""} title="${esc(x.name)}${mine.has(String(x.id)) ? " (yours)" : ""}"><img src="${tmdbImg("w92", x.logo)}" alt="${esc(x.name)}"></a>`).join("")}</div>`).join("")}
     <p class="attrib">Availability from JustWatch</p></div>`;
 }
 function peopleSection(r) {
@@ -490,7 +496,7 @@ function peopleSection(r) {
   if (!cast.length && !crewHtml) return "";
   return `<div class="sec"><h4>Cast &amp; crew</h4>
     ${cast.length ? `<div class="castrow">${cast.map(c => `<a class="person" href="#/person/${c.id}" title="See everything with ${esc(c.name)}">
-      <span class="ph" ${c.profile ? `style="background-image:url(${IMG}w185${c.profile})"` : ""}>${c.profile ? "" : esc(c.name.split(" ").map(w => w[0]).join("").slice(0, 2))}</span>
+      <span class="ph" ${c.profile ? `style="background-image:url(${tmdbImg("w185", c.profile)})"` : ""}>${c.profile ? "" : esc(c.name.split(" ").map(w => w[0]).join("").slice(0, 2))}</span>
       <b>${esc(c.name)}</b><small>${esc(c.character || "")}</small></a>`).join("")}</div>` : ""}
     ${crewHtml}</div>`;
 }
@@ -519,7 +525,7 @@ function renderDrawer(r, loading) {
   const prev = idx > 0 ? navList[idx - 1] : null, next = idx >= 0 && idx < navList.length - 1 ? navList[idx + 1] : null;
   const links = [
     [`https://www.themoviedb.org/${tv ? "tv" : "movie"}/${r.tmdb_id}`, "themoviedb.org", "TMDB"],
-    r.imdb_id && [`https://www.imdb.com/title/${r.imdb_id}/`, "imdb.com", "IMDb"],
+    /^tt\d+$/.test(r.imdb_id || "") && [`https://www.imdb.com/title/${r.imdb_id}/`, "imdb.com", "IMDb"],
     !tv && [`https://letterboxd.com/tmdb/${r.tmdb_id}`, "letterboxd.com", "Letterboxd"],
     [`https://trakt.tv/search/tmdb/${r.tmdb_id}?id_type=${tv ? "show" : "movie"}`, "trakt.tv", "Trakt"],
   ].filter(Boolean);
@@ -527,15 +533,15 @@ function renderDrawer(r, loading) {
   const owned = r.owned || r.plex_key;
   const fbState = r.feedback;
   $("drawer").innerHTML = `
-    <div class="d-hero" ${r.backdrop_path ? `style="background-image:url(${IMG}w1280${r.backdrop_path})"` : ""}>
+    <div class="d-hero" ${r.backdrop_path ? `style="background-image:url(${tmdbImg("w1280", r.backdrop_path)})"` : ""}>
       <div class="d-top">
-        <button class="ibtn" ${prev != null ? `onclick="openTitle(${prev})"` : "disabled"} title="Previous (←)">${ICON.left}</button>
-        <button class="ibtn" ${next != null ? `onclick="openTitle(${next})"` : "disabled"} title="Next (→)">${ICON.right}</button>
+        <button class="ibtn" ${prev != null ? `data-act="openTitle" data-arg="${prev}"` : "disabled"} title="Previous (←)">${ICON.left}</button>
+        <button class="ibtn" ${next != null ? `data-act="openTitle" data-arg="${next}"` : "disabled"} title="Next (→)">${ICON.right}</button>
         <span style="flex:1"></span>
-        <button class="ibtn" onclick="closeDrawer()" title="Close (Esc)">×</button>
+        <button class="ibtn" data-act="closeDrawer" title="Close (Esc)">×</button>
       </div>
       <div class="d-head">
-        ${r.poster_path ? `<img class="d-poster" src="${IMG}w342${r.poster_path}" alt="">` : ""}
+        ${r.poster_path ? `<img class="d-poster" src="${tmdbImg("w342", r.poster_path)}" alt="">` : ""}
         <div class="d-titles">
           <h2>${esc(r.title)}</h2>
           <div class="meta">${esc(meta)}</div>
@@ -544,24 +550,24 @@ function renderDrawer(r, loading) {
             ${r.imdb_rating ? `<span class="pill"><img src="${fav("imdb.com")}" alt="">${r.imdb_rating}<small>${r.imdb_votes >= 1e6 ? (r.imdb_votes / 1e6).toFixed(1) + "M" : Math.round(r.imdb_votes / 1000) + "k"}</small></span>` : ""}
             ${r.tmdb_rating ? `<span class="pill"><img src="${fav("themoviedb.org")}" alt="">${(+r.tmdb_rating).toFixed(1)}</span>` : ""}
           </div>
-          <div class="d-links">${links.map(([u, d, n]) => `<a href="${u}" target="_blank" rel="noopener" title="Open on ${n}"><img src="${fav(d)}" alt="${n}"></a>`).join("")}</div>
+          <div class="d-links">${links.map(([u, d, n]) => `<a href="${esc(u)}" target="_blank" rel="noopener" title="Open on ${n}"><img src="${fav(d)}" alt="${n}"></a>`).join("")}</div>
         </div>
       </div>
     </div>
     <div class="d-actions">
-      ${owned ? `${plex ? `<a class="btn primary" href="${plex}" target="_blank" rel="noopener"><img class="svc" src="${fav("plex.tv")}" alt="">Open in Plex</a>` : `<span class="pill">In your library</span>`}` : `
-        ${appOn ? `<button class="btn primary" onclick="toggleArr()">${svcIcon(appUrl)}Add to ${tv ? "Sonarr" : "Radarr"}</button>` : ""}
-        ${lastStatus.seerr ? `<button class="btn ${appOn ? "" : "primary"}" onclick="requestIt()">${svcIcon(lastStatus.seerr_url)}Request</button>` : ""}`}
-      ${owned ? "" : `<button class="btn ${WL.has(r.key) || r.watchlist ? "on" : ""}" id="dWl" onclick="toggleWatch(${r.key})">${ICON.heart}${WL.has(r.key) || r.watchlist ? "On watchlist" : "Watchlist"}</button>`}
+      ${owned ? `${plex ? `<a class="btn primary" href="${esc(plex)}" target="_blank" rel="noopener"><img class="svc" src="${fav("plex.tv")}" alt="">Open in Plex</a>` : `<span class="pill">In your library</span>`}` : `
+        ${appOn ? `<button class="btn primary" data-act="toggleArr">${svcIcon(appUrl)}Add to ${tv ? "Sonarr" : "Radarr"}</button>` : ""}
+        ${lastStatus.seerr ? `<button class="btn ${appOn ? "" : "primary"}" data-act="requestIt">${svcIcon(lastStatus.seerr_url)}Request</button>` : ""}`}
+      ${owned ? "" : `<button class="btn ${WL.has(r.key) || r.watchlist ? "on" : ""}" id="dWl" data-act="toggleWatch" data-arg="${r.key}">${ICON.heart}${WL.has(r.key) || r.watchlist ? "On watchlist" : "Watchlist"}</button>`}
       ${r.trailer ? `<button class="btn" data-trailer="${esc(r.trailer)}">${ICON.play}Trailer</button>` : ""}
-      <a class="btn" href="#/like/${r.media}/${r.tmdb_id}" onclick="closeDrawer()">${ICON.similar}More like this</a>
-      <button class="btn ${fbState === "seen" || r.my_rating ? "on" : ""}" onclick="toggleSeen()">${owned ? `${ICON.star}Rate` : `${ICON.eye}Seen it`}</button>
-      ${owned ? "" : `<button class="btn" onclick="fb('dismissed')" title="Hide it and show fewer like it">${ICON.hide}Not interested</button>`}
+      <a class="btn" href="#/like/${r.media}/${r.tmdb_id}" data-act="closeDrawer">${ICON.similar}More like this</a>
+      <button class="btn ${fbState === "seen" || r.my_rating ? "on" : ""}" data-act="toggleSeen">${owned ? `${ICON.star}Rate` : `${ICON.eye}Seen it`}</button>
+      ${owned ? "" : `<button class="btn" data-act="notInterested" title="Hide it and show fewer like it">${ICON.hide}Not interested</button>`}
     </div>
     <div class="seenbox" id="seenBox">
       <span>${owned ? "Your rating (saved to Plex)" : "How was it?"}</span>
       ${starsWidget(r.my_rating, 'id="seenStars"')}
-      ${owned ? "" : `<button class="link" onclick="markSeen(null)">Seen it, no rating</button>`}
+      ${owned ? "" : `<button class="link" data-act="seenNoRating">Seen it, no rating</button>`}
     </div>
     <div class="arr" id="arrBox">
       <div class="row">
@@ -574,7 +580,7 @@ function renderDrawer(r, loading) {
       </div>
       <div class="row">
         <label class="inline"><input type="checkbox" id="aSearch" checked> Start searching right away</label>
-        <button class="btn primary" style="margin-left:auto" onclick="addArr()">Add</button>
+        <button class="btn primary" style="margin-left:auto" data-act="addArr">Add</button>
       </div>
     </div>
     ${(r.genres || []).length ? `<div class="sec"><div class="chips">${r.genres.map(g => `<span>${esc(g)}</span>`).join("")}</div></div>` : ""}
@@ -582,7 +588,7 @@ function renderDrawer(r, loading) {
     ${loading ? `<div class="sec"><div class="shimmer" style="height:120px"></div></div>` : ""}
     ${seeds.length ? `<div class="sec"><h4>Why this pick</h4><div class="seeds">${seeds.map(b => `
       <div class="seed">
-        <div class="th" ${b.poster_path ? `style="background-image:url(${IMG}w92${b.poster_path})"` : ""}></div>
+        <div class="th" ${b.poster_path ? `style="background-image:url(${tmdbImg("w92", b.poster_path)})"` : ""}></div>
         <div class="info">
           <div class="nm">${esc(b.title)}${b.year ? ` <span class="muted">(${b.year})</span>` : ""}</div>
           <div class="st">${seedStatus(b)}</div>
@@ -595,7 +601,7 @@ function renderDrawer(r, loading) {
       `<a href="#/picks" data-drill-match="${esc(t)}" data-drill-media="${esc(r.media)}">${esc(t)}</a>`).join("")}</div></div>` : ""}
     ${providerRows(r.providers)}
     ${peopleSection(r)}
-    ${owned ? `<div class="sec noseed-sec"><label class="inline"><input type="checkbox" ${r.noseed ? "checked" : ""} onchange="setNoseed(${r.key}, this.checked)">
+    ${owned ? `<div class="sec noseed-sec"><label class="inline"><input type="checkbox" ${r.noseed ? "checked" : ""} data-change="noseed" data-arg="${r.key}">
       Don't learn from this</label><div class="help">Keep it in your library, but stop it from shaping your picks. Good for kids' movies or someone else's shows.</div></div>` : ""}
     <div style="height:30px"></div>`;
   $("drawer").scrollTop = 0;
@@ -736,13 +742,13 @@ function renderHidden() {
     const stars = starText(r.rating);
     const src = SRC[r.source];
     return `<div class="hcard">
-      <div class="poster" ${r.poster_path ? `style="background-image:url(${IMG}w342${r.poster_path})"` : ""}>${r.poster_path ? "" : `<span>${esc(r.title)}</span>`}
+      <div class="poster" ${r.poster_path ? `style="background-image:url(${tmdbImg("w342", r.poster_path)})"` : ""}>${r.poster_path ? "" : `<span>${esc(r.title)}</span>`}
         ${src ? `<img class="srcbadge" src="${fav(src[0])}" title="From ${src[1]}" alt="${src[1]}">` : ""}</div>
       <div class="t" title="${esc(r.title || "")}">${esc(r.title || "#" + r.tmdb_id)}</div>
       <div class="s">${[r.year, r.media === "tv" ? "TV" : "Movie"].filter(Boolean).join(" · ")}${stars ? ` · <span class="gold">${stars}</span>` : ""}</div>
-      ${undoable ? `<button class="btn sm" onclick="undo(${r.key})">${hiddenFilter === "dismissed" ? "Restore" : "Remove"}</button>` : ""}
+      ${undoable ? `<button class="btn sm" data-act="undo" data-arg="${r.key}">${hiddenFilter === "dismissed" ? "Restore" : "Remove"}</button>` : ""}
     </div>`;
-  }).join("") + (rows.length > histShown ? `<div class="empty" style="padding:20px"><button class="btn" onclick="histShown+=240;renderHidden()">Show more (${(rows.length - histShown).toLocaleString()} left)</button></div>` : "")
+  }).join("") + (rows.length > histShown ? `<div class="empty" style="padding:20px"><button class="btn" data-act="moreHistory">Show more (${(rows.length - histShown).toLocaleString()} left)</button></div>` : "")
     : `<div class="empty">Nothing here yet.</div>`;
 }
 $("pills").onclick = e => { const b = e.target.closest("button"); if (b) { hiddenFilter = b.dataset.a; histShown = 120; renderHidden(); } };
@@ -844,11 +850,11 @@ function renderRate() {
       ${rateDone ? `You rated ${rateDone} this session. Your picks update automatically in a minute.` : ""}</div>`);
     return;
   }
-  const nextPosters = rateQ.slice(1, 5).map(x => `<div class="rq" ${x.poster_path ? `style="background-image:url(${IMG}w185${x.poster_path})"` : ""}></div>`).join("");
+  const nextPosters = rateQ.slice(1, 5).map(x => `<div class="rq" ${x.poster_path ? `style="background-image:url(${tmdbImg("w185", x.poster_path)})"` : ""}></div>`).join("");
   const ppl = (r.directors || []).length ? "Directed by " + r.directors.join(", ") : (r.creators || []).length ? "Created by " + r.creators.join(", ") : "";
   $("rateBody").innerHTML = rateShell(`
     <div class="rate-card">
-      <div class="rate-poster" ${r.poster_path ? `style="background-image:url(${IMG}w500${r.poster_path})"` : ""}></div>
+      <div class="rate-poster" ${r.poster_path ? `style="background-image:url(${tmdbImg("w500", r.poster_path)})"` : ""}></div>
       <div class="rate-info">
         <h2>${esc(r.title)} ${r.year ? `<span class="muted">${r.year}</span>` : ""}</h2>
         <div class="meta">${esc([(r.genres || []).slice(0, 3).join(", "), ppl].filter(Boolean).join(" · "))}</div>
@@ -926,7 +932,7 @@ function renderPerson() {
   const age = p.birthday ? Math.floor(((p.deathday ? new Date(p.deathday) : new Date()) - new Date(p.birthday)) / 3.15576e10) : null;
   $("personBody").innerHTML = `
     <div class="person-head">
-      <div class="person-ph" ${p.profile ? `style="background-image:url(${IMG}h632${p.profile})"` : ""}></div>
+      <div class="person-ph" ${p.profile ? `style="background-image:url(${tmdbImg("h632", p.profile)})"` : ""}></div>
       <div>
         <h2>${esc(p.name)}</h2>
         <div class="meta">${[p.known_for, p.birthday && `Born ${new Date(p.birthday).getFullYear()}${p.place_of_birth ? " in " + p.place_of_birth : ""}`,
@@ -934,7 +940,7 @@ function renderPerson() {
         <p class="bio">${esc((p.biography || "").slice(0, 700))}${(p.biography || "").length > 700 ? "…" : ""}</p>
         <div class="d-links">
           <a href="https://www.themoviedb.org/person/${p.id}" target="_blank" rel="noopener" title="TMDB"><img src="${fav("themoviedb.org")}" alt="TMDB"></a>
-          ${p.imdb_id ? `<a href="https://www.imdb.com/name/${p.imdb_id}/" target="_blank" rel="noopener" title="IMDb"><img src="${fav("imdb.com")}" alt="IMDb"></a>` : ""}
+          ${/^nm\d+$/.test(p.imdb_id || "") ? `<a href="https://www.imdb.com/name/${p.imdb_id}/" target="_blank" rel="noopener" title="IMDb"><img src="${fav("imdb.com")}" alt="IMDb"></a>` : ""}
         </div>
         <p class="muted">${counts.owned} of ${counts.all} titles are in your library.</p>
       </div>
@@ -1012,7 +1018,7 @@ async function runSearch(q) {
   const my = ++listSeq; let d; try { d = await api("/api/search?q=" + encodeURIComponent(q)); } catch (e) { if (my === listSeq) listShell("Search", esc(e.message), ""); return; }
   if (my !== listSeq) return;   // you've moved on to another page since
   const people = d.people.length ? `<div class="people-row">${d.people.map(p => `<a class="person-chip" href="#/person/${p.id}">
-      <span class="ph" style="background-image:url(${IMG}w185${p.profile})"></span><span><b>${esc(p.name)}</b><small>${esc(p.known_for || "")}</small></span></a>`).join("")}</div>` : "";
+      <span class="ph" style="background-image:url(${tmdbImg("w185", p.profile)})"></span><span><b>${esc(p.name)}</b><small>${esc(p.known_for || "")}</small></span></a>`).join("")}</div>` : "";
   const items = d.items.filter(r => r.poster_path);
   listShell(`Results for “${esc(q)}”`, `${items.length} title${items.length === 1 ? "" : "s"}${d.people.length ? ` · ${d.people.length} people` : ""}`,
     people + (items.length ? gridOf(items, r => ({ role: r.media === "tv" ? "TV show" : "Movie", noHide: r.owned,
@@ -1030,7 +1036,7 @@ async function loadLike(m, id) {
       : `<div class="empty">Nothing left to show.</div>`,
     `<label class="inline"><input type="checkbox" id="likeOwned" ${hideOwned ? "checked" : ""}> Hide what I own</label>`);
   $("likeOwned").onchange = e => { store.set("likeHideOwned", e.target.checked ? "1" : "0"); loadLike(m, id); };
-  if (d.backdrop_path) $("listBody").querySelector(".list-head").style.backgroundImage = `linear-gradient(90deg,var(--bg) 35%,rgba(0,0,0,.55)),url(${IMG}w1280${d.backdrop_path})`;
+  if (d.backdrop_path) $("listBody").querySelector(".list-head").style.backgroundImage = `linear-gradient(90deg,var(--bg) 35%,rgba(0,0,0,.55)),url(${tmdbImg("w1280", d.backdrop_path)})`;
 }
 $("listBody").addEventListener("click", e => { const a = e.target.closest("[data-open]"); if (a) { e.preventDefault(); navList = []; openTitle(+a.dataset.open); } });
 let gapKind = "all";
@@ -1046,7 +1052,7 @@ async function loadGaps() {
   if (!d.groups.length) { listShell("Finish what you started", "", `<div class="empty">${none}</div>`, tools); return; }
   listShell("Finish what you started", "Films missing from collections you own, and from directors and actors you collect (their leading roles). Movies only.",
     gapSections(d.groups, g => g.items.length, (g, few) => `<div class="gap${few ? " few" : ""}" style="--n:${g.items.length}">
-      <div class="gap-head">${g.type !== "collection" ? `<a href="#/person/${g.id}" class="gap-ph" ${g.profile ? `style="background-image:url(${IMG}w185${g.profile})"` : ""}></a>` : g.poster_path ? `<span class="gap-ph" style="background-image:url(${IMG}w185${g.poster_path})"></span>` : ""}
+      <div class="gap-head">${g.type !== "collection" ? `<a href="#/person/${g.id}" class="gap-ph" ${g.profile ? `style="background-image:url(${tmdbImg("w185", g.profile)})"` : ""}></a>` : g.poster_path ? `<span class="gap-ph" style="background-image:url(${tmdbImg("w185", g.poster_path)})"></span>` : ""}
         <div><h3 title="${esc(g.name)}">${g.type !== "collection" ? `<a href="#/person/${g.id}">${esc(g.name)}</a>` : esc(g.name)}</h3>
         <div class="muted">${g.type === "director" ? "Director · " : g.type === "actor" ? "Actor · " : ""}You have ${g.owned} of ${g.total}${g.type === "actor" ? " leading roles" : ""}${g.requested ? ` · ${g.requested} already requested` : ""}${g.hidden ? ` · ${g.hidden} not interested` : ""}</div>
         <div class="meter"><i style="width:${Math.round(g.owned / g.total * 100)}%"></i></div></div></div>
@@ -1330,13 +1336,19 @@ function renderSettings() {
     </div>`)],
     ["signin", "Sign-in", setSection("signin", "Sign-in", `<div class="scard">
       ${lastStatus.auth ? `<p class="sub">Sign-in is on for <b>${esc(lastStatus.user)}</b>.</p>
-        <div class="filerow"><button class="btn" id="authChange">Change password</button><button class="btn warn" id="authOff">Turn off sign-in</button><button class="btn" id="logout">Sign out</button></div>`
+        <div class="filerow"><button class="btn" id="authChange">Change password</button><button class="btn warn" id="authOff">Turn off sign-in</button><button class="btn" id="logout">Sign out</button></div>
+        <div class="field"><label>Current password</label><input type="password" id="authCur" autocomplete="current-password">
+          <div class="help">Needed to change the password or turn sign-in off.</div></div>`
         : `<p class="sub">Off. Anyone who can reach this page can use it, including Settings. Turn it on if Filmhound is reachable beyond your own devices.</p>`}
       <div id="authForm" class="authform" ${lastStatus.auth ? "hidden" : ""}>
         <div class="field"><label>Username</label><input type="text" id="authUser" value="${esc(lastStatus.user || "")}" autocomplete="username"></div>
         <div class="field"><label>Password</label><input type="password" id="authPass" autocomplete="new-password" placeholder="at least 8 characters"></div>
         <div class="field"><label></label><div><button class="btn primary" id="authSave">${lastStatus.auth ? "Save password" : "Turn on sign-in"}</button></div></div>
       </div>
+      ${lastStatus.auth ? "" : `<div class="field"><label>Other addresses ${srcTag("ALLOWED_HOSTS")}</label>${input("ALLOWED_HOSTS", "text", "films.example.com")}
+        <div class="help">While sign-in is off, Filmhound only answers at its IP address and at local names like <i>tower</i> or <i>nas.local</i>,
+          so a website you visit can't take it over. If you reach it by another name (a reverse proxy, for example) and only you can, list that name here, separated by commas.
+          If that name can be reached from the internet, turn on sign-in instead.</div></div>`}
     </div>`)],
   ];
   $("settingsBody").innerHTML = `
@@ -1485,7 +1497,7 @@ async function loadProviderPicker() {
   const mine = new Set(val("MY_PROVIDERS"));
   const top = provList.slice(0, 60);
   $("provGrid").innerHTML = top.length ? top.map(p => `<button class="provpick ${mine.has(p.id) ? "on" : ""}" data-prov="${p.id}" title="${esc(p.name)}">
-      <img src="${IMG}w92${p.logo}" alt=""><span>${esc(p.name)}</span></button>`).join("") : `<p class="muted">No services listed for this country.</p>`;
+      <img src="${tmdbImg("w92", p.logo)}" alt=""><span>${esc(p.name)}</span></button>`).join("") : `<p class="muted">No services listed for this country.</p>`;
 }
 $("settingsBody").addEventListener("click", e => {
   const b = e.target.closest("[data-prov]"); if (!b) return;
@@ -1529,7 +1541,7 @@ $("settingsBody").addEventListener("change", async e => {
   if (e.target.id !== "lbFile" || !e.target.files[0]) return;
   const f = e.target.files[0];
   try {
-    const r = await fetch("/api/import/letterboxd?filename=" + encodeURIComponent(f.name), { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } });
+    const r = await fetch("/api/import/letterboxd?filename=" + encodeURIComponent(f.name), { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream", "X-Hound": "1" } });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
     watchImport();
   } catch (err) { toast(err.message); }
@@ -1541,13 +1553,13 @@ $("settingsBody").addEventListener("click", async e => {
   const id = e.target.id;
   if (id === "authChange") { $("authForm").hidden = false; $("authPass").focus(); }
   if (id === "authSave") {
-    try { await api("/api/auth", { method: "POST", body: JSON.stringify({ username: $("authUser").value, password: $("authPass").value }) });
+    try { await api("/api/auth", { method: "POST", body: JSON.stringify({ username: $("authUser").value, password: $("authPass").value, current_password: $("authCur")?.value || "" }) });
       lastStatus.auth = true; lastStatus.user = $("authUser").value.trim(); toast("Sign-in is on"); renderSettings(); }
     catch (err) { toast(err.message); }
   }
   if (id === "authOff") {
     if (!e.target.classList.contains("armed")) { e.target.classList.add("armed"); e.target.textContent = "Click again to confirm"; return; }
-    try { await api("/api/auth", { method: "POST", body: JSON.stringify({ enabled: false }) }); lastStatus.auth = false; toast("Sign-in is off"); renderSettings(); } catch (err) { toast(err.message); }
+    try { await api("/api/auth", { method: "POST", body: JSON.stringify({ enabled: false, current_password: $("authCur")?.value || "" }) }); lastStatus.auth = false; toast("Sign-in is off"); renderSettings(); } catch (err) { toast(err.message); }
   }
   if (id === "logout") { try { await api("/api/logout", { method: "POST" }); } catch (err) { toast(err.message); return; } location.href = "/login"; }
   if (id === "adoptEnv") {
@@ -1859,3 +1871,30 @@ document.addEventListener("click", e => {
   const b = e.target.closest && e.target.closest(".scroll-btn"); if (!b) return;
   const sc = b.parentElement.querySelector(".hscroll"); sc.scrollBy({ left: (b.classList.contains("l") ? -1 : 1) * sc.clientWidth * 0.85, behavior: "smooth" });
 });
+
+// ---- buttons in built HTML: data-act="name" (data-arg="value") instead of inline onclick, which the page's
+// security policy doesn't allow
+const ACTS = {
+  clearFilters: () => { F = blankF(); changed(true); },
+  openTitle: a => openTitle(+a),
+  closeDrawer: () => closeDrawer(),
+  toggleArr: () => toggleArr(),
+  requestIt: () => requestIt(),
+  toggleWatch: a => toggleWatch(+a),
+  toggleSeen: () => toggleSeen(),
+  notInterested: () => fb("dismissed"),
+  seenNoRating: () => markSeen(null),
+  addArr: () => addArr(),
+  undo: a => undo(+a),
+  moreHistory: () => { histShown += 240; renderHidden(); },
+};
+document.addEventListener("click", e => {
+  const el = e.target.closest?.("[data-act]");
+  if (el && !el.disabled && ACTS[el.dataset.act]) ACTS[el.dataset.act](el.dataset.arg, el, e);
+});
+document.addEventListener("change", e => {
+  const el = e.target;
+  if (el.dataset?.change === "noseed") setNoseed(+el.dataset.arg, el.checked);
+});
+// images that fail to load: error events don't bubble, so listen on the way down
+document.addEventListener("error", e => { if (e.target.dataset?.fallback === "remove") e.target.remove(); }, true);

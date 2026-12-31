@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 
+APP_NAME = "Filmhound"
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 
 # name: (type, default, secret)
@@ -43,6 +44,7 @@ FIELDS = {
     "AUTH_USERNAME": (str, "", False),
     "AUTH_PASSWORD_HASH": (str, "", True),    # set through the Settings page, never stored in plain text
     "AUTH_SECRET": (str, "", True),
+    "ALLOWED_HOSTS": (str, "", False),       # other names the app may be reached by while sign-in is off (comma-separated)
     "PLEX_COLLECTION": (str, "Filmhound: Watch Next", False),
     "TMDB_WORKERS": (int, 8, False),
     "TMDB_CACHE_DAYS": (int, 30, False),

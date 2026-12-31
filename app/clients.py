@@ -14,6 +14,7 @@ import requests
 
 log = logging.getLogger("filmhound")
 from . import __version__
+from .security import KeySession
 
 UA = {"User-Agent": f"Filmhound/{__version__} (self-hosted recommendations)"}
 
@@ -38,7 +39,7 @@ class Plex:
             raise APIError("PLEX_URL and PLEX_TOKEN must be set")
         self.url = url
         self.libraries = libraries or []
-        self.s = requests.Session()
+        self.s = KeySession()   # drops the key if the server redirects elsewhere
         self.s.headers.update({**UA, "Accept": "application/json", "X-Plex-Token": token,
                                "X-Plex-Client-Identifier": "filmhound-recs", "X-Plex-Product": "Filmhound"})
 
@@ -167,8 +168,13 @@ class TMDB:
     def __init__(self, key):
         if not key:
             raise APIError("TMDB_API_KEY must be set")
-        self.s = requests.Session()
+        self.s = KeySession()
         self.s.headers.update(UA)
+        # one connection per lookup thread (the default pool of 10 makes extra threads wait and reconnect)
+        from . import config
+        pool = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=max(10, config.TMDB_WORKERS * 2))
+        self.s.mount("https://", pool)
+        self.s.mount("http://", pool)
         self.params = {}
         if key.startswith("eyJ"):
             self.s.headers["Authorization"] = f"Bearer {key}"
@@ -318,7 +324,7 @@ class Seerr:
     def __init__(self, url, key):
         self.enabled = bool(url and key)
         self.url = url
-        self.s = requests.Session()
+        self.s = KeySession()   # drops the key if the server redirects elsewhere
         self.s.headers.update({**UA, "X-Api-Key": key, "Accept": "application/json"})
 
     def _paged(self, path, extra=None):
@@ -377,7 +383,7 @@ class _Arr:
     def __init__(self, url, key):
         self.enabled = bool(url and key)
         self.url = url
-        self.s = requests.Session()
+        self.s = KeySession()   # drops the key if the server redirects elsewhere
         self.s.headers.update({**UA, "X-Api-Key": key, "Accept": "application/json"})
 
     def _get(self, path, **params):

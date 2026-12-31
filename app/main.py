@@ -1,5 +1,8 @@
+import asyncio
+import hmac
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -11,6 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 import requests
@@ -222,6 +226,8 @@ def feedback(fb: Feedback):
 
 def _rate(key, rating, title=None):
     """A rating for a title in Plex goes back to Plex; anything else is remembered here."""
+    if rating is not None and not (math.isfinite(rating) and 0 <= rating <= 10):
+        raise HTTPException(400, "A rating is 0 to 10 (half stars count as one point)")
     lib = db.library_map().get(key)
     if lib and rating:
         try:
@@ -455,6 +461,8 @@ def maintenance(action: str):
         if syncer.state["running"]:
             raise HTTPException(409, "Wait for the current sync to finish")
         c.execute("DELETE FROM tmdb")
+        # people and collections fetched from TMDB (Up next, actor pages) are kept here too
+        c.execute("DELETE FROM meta WHERE key LIKE 'person\\_%' ESCAPE '\\' OR key LIKE 'coll\\_%' ESCAPE '\\'")
     elif action == "refresh-imdb":
         db.set_meta("imdb_at", 0)
     else:
@@ -470,6 +478,8 @@ def maintenance(action: str):
 def more(media: str = "movie", cursor: str = "", f: filters.Filters = Depends(filters.parse)):
     if not config.TMDB_API_KEY or f.seed or f.match:
         return {"items": [], "cursor": cursor, "done": True}
+    if cursor and not discover.CURSOR.fullmatch(cursor):   # not one we handed out (edited, or from an older version)
+        raise HTTPException(400, "That list can't be continued. Reload the page to start it again.")
     try:
         items, nxt, done = discover.more(media, f, cursor)
     except APIError as e:
@@ -750,7 +760,7 @@ def home(media: str = "movie"):
         return [r for r in items][:n]
 
     rows = [{"id": "top", "title": "Top picks for you", "items": take(rows_all), "see_all": {}}]
-    wl = [r for r in watchlist_get(media)["items"] if not r["owned"]]
+    wl = [r for r in _watchlist(media, fetch=False)["items"] if not r["owned"]]
     if wl:
         rows.append({"id": "watchlist", "title": "Your watchlist", "items": wl[:24], "see_all": {"view": "watchlist"}})
 
@@ -838,7 +848,8 @@ async def import_letterboxd(request: Request, filename: str = "export.zip"):
     if not data:
         raise HTTPException(400, "Empty upload")
     try:
-        imports.import_letterboxd_file(data, filename)
+        # unzipping and reading the CSVs happens off the main loop, so a big export doesn't freeze every other page
+        await run_in_threadpool(imports.import_letterboxd_file, data, filename)
     except APIError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -895,10 +906,18 @@ def watchlist_set(body: KeyBody):
 
 @app.get("/api/watchlist")
 def watchlist_get(media: str = "all"):
+    return _watchlist(media, fetch=True)
+
+
+def _watchlist(media, fetch):
+    """fetch=False uses only details already saved, for For You, which mustn't wait on TMDB."""
     from .discover import ensure_details
     wl = db.watchlist()
     keys = [k for k in wl if media == "all" or (k < 0) == (media == "tv")]
-    det = ensure_details(TMDB(config.TMDB_API_KEY), keys) if config.TMDB_API_KEY else {}
+    if fetch and config.TMDB_API_KEY:
+        det = ensure_details(TMDB(config.TMDB_API_KEY), keys)
+    else:
+        det = {k: v[0] for k, v in db.tmdb_get_many(keys).items()}
     recs = {**db.recs_map("movie"), **db.recs_map("tv")}
     out = []
     for k in keys:
@@ -1007,15 +1026,16 @@ class LoginBody(BaseModel):
 
 
 @app.post("/api/login")
-def login(body: LoginBody, request: Request, response: Response):
+async def login(body: LoginBody, request: Request, response: Response):
     if not auth.enabled():
         return {"ok": True}
     ip = security.client_ip(request)
-    if security.login_blocked(ip):
+    if not security.login_attempt(ip):   # counted before checking, so many at once can't all get a try
         raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
-    if body.username != config.AUTH_USERNAME or not auth.check_password(body.password, config.AUTH_PASSWORD_HASH):
-        security.login_failed(ip)
-        time.sleep(1)
+    # the password is always checked, even for a wrong username, so the time taken doesn't reveal the username
+    right = await run_in_threadpool(auth.check_password, body.password, config.AUTH_PASSWORD_HASH)
+    if not (right and hmac.compare_digest(body.username.encode(), config.AUTH_USERNAME.encode())):
+        await asyncio.sleep(1)   # slows guessing without holding up the rest of the app
         raise HTTPException(401, "Wrong username or password")
     security.login_ok(ip)
     auth.set_cookie(response, request, body.username)
@@ -1023,7 +1043,8 @@ def login(body: LoginBody, request: Request, response: Response):
 
 
 @app.post("/api/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    auth.sign_out(request.cookies.get(auth.COOKIE, ""))   # a copy of the cookie stops working too
     response.delete_cookie(auth.COOKIE)
     return {"ok": True}
 
@@ -1031,12 +1052,16 @@ def logout(response: Response):
 class AuthBody(BaseModel):
     username: str = ""
     password: str = ""
+    current_password: str = ""
     enabled: bool = True
 
 
 @app.post("/api/auth")
 def set_auth(body: AuthBody, request: Request, response: Response):
-    """Turn sign-in on (with a new username/password) or off. Already behind the middleware."""
+    """Turn sign-in on (with a new username/password), change it, or turn it off. Once it's on, any change needs the
+    current password, so someone using a signed-in browser (or a page acting through it) can't take the app over."""
+    if auth.enabled() and not auth.check_password(body.current_password, config.AUTH_PASSWORD_HASH):
+        raise HTTPException(403, "Enter your current password to change sign-in")
     if not body.enabled:
         config.save({"AUTH_USERNAME": "", "AUTH_PASSWORD_HASH": ""})
         return {"ok": True, "auth": False}

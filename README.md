@@ -126,6 +126,8 @@ Run it behind a reverse proxy (Nginx Proxy Manager, SWAG, Caddy, Traefik or `tai
 Or serve HTTPS directly: set `TLS_CERT` and `TLS_KEY` to a certificate and key inside the container, such as `/data/certs/cert.pem` and `/data/certs/key.pem`.
 Turn on sign-in in Settings before reaching it from outside your home.
 
+While sign-in is off, Filmhound only answers at its IP address and at local names such as `tower`, `nas.local` or a Tailscale `ts.net` name, so a website you visit can't take it over. To use another name, such as your proxy's domain, turn on sign-in. If only you can reach that name, you can instead add it under **Settings → Sign-in → Other addresses** (or the `ALLOWED_HOSTS` variable).
+
 ## Tips
 
 - Rating things is the biggest lever. The **Rate** page makes it quick.

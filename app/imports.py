@@ -6,6 +6,7 @@ source, so it trains your taste and drops those titles from your picks.
 import csv
 import io
 import logging
+import math
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -50,17 +51,21 @@ def _run(source, fn, *args):
 
     def go():
         state.update(running=True, source=source, done=0, total=0, matched=0, message=None, error=None)
+        ok = False
         try:
             state["message"] = fn(*args)
+            ok = True
         except Exception as e:
             log.exception("import failed")
-            state["error"] = str(e)
+            from .security import redact
+            state["error"] = redact(e)   # shown on the page: never a key, even inside a service's error text
         finally:
             state["running"] = False
             _lock.release()
             db.close()
-            from .main import syncer   # re-score with the new history
-            syncer.start(full=False)
+            if ok:   # re-score with the new history (nothing changed if it failed)
+                from .main import syncer
+                syncer.start(full=False)
     threading.Thread(target=go, daemon=True).start()
 
 
@@ -79,24 +84,35 @@ def _read_letterboxd(data, filename):
                 if base in ("watched.csv", "ratings.csv", "diary.csv") and base not in files:
                     files[base] = zip_read(z, n, budget).decode("utf-8-sig")
     else:
-        files[filename.rsplit("/", 1)[-1] or "watched.csv"] = data.decode("utf-8-sig")
+        # one CSV, whatever it's called ("watched (1).csv", "ratings-2.csv"): what's in it is what counts
+        files = {"single.csv": data.decode("utf-8-sig")}
     if not files:
         raise APIError("That doesn't look like a Letterboxd export. Upload the .zip from letterboxd.com/settings/data.")
     out = {}
-    for name in ("watched.csv", "diary.csv", "ratings.csv"):   # ratings last so they win
+    for name in ("watched.csv", "diary.csv", "ratings.csv", "single.csv"):   # ratings last so they win
         if name not in files:
             continue
-        for row in csv.DictReader(io.StringIO(files[name])):
+        reader = csv.DictReader(io.StringIO(files[name]))
+        if name == "single.csv" and "Name" not in (reader.fieldnames or []):
+            raise APIError("That file has no Name column. Upload the .zip from letterboxd.com/settings/data, or one of its CSV files.")
+        for row in reader:
             title, year = (row.get("Name") or "").strip(), (row.get("Year") or "").strip()
             if not title:
                 continue
             k = (title, year)
-            rating = row.get("Rating")
-            r = float(rating) * 2 if rating not in (None, "") else None
+            r = _stars(row.get("Rating"))
             if r is not None or k not in out:
                 out[k] = r if r is not None else out.get(k)
-    # a generic CSV (single file) with Name/Year but none of the known names
     return out
+
+
+def _stars(value):
+    """A Letterboxd rating (0.5-5 stars) as 1-10, or None when it's missing or isn't a usable number."""
+    try:
+        r = float(value) * 2
+    except (TypeError, ValueError):
+        return None
+    return r if math.isfinite(r) and 0 < r <= 10 else None
 
 
 def import_letterboxd_file(data, filename):
@@ -236,7 +252,18 @@ def import_letterboxd_rss():
 
 # ---------------------------------------------------------------- ratings -> Plex
 
-def push_ratings_to_plex(mode=None, sources=("letterboxd", "trakt")):
+def push_ratings_during_sync():
+    """The nightly copy of ratings to Plex. Skipped while an import is running: that import copies them itself,
+    and sharing its progress counters would scramble what the page shows."""
+    if not _lock.acquire(blocking=False):
+        return 0, 0
+    try:
+        return push_ratings_to_plex(track=False)
+    finally:
+        _lock.release()
+
+
+def push_ratings_to_plex(mode=None, sources=("letterboxd", "trakt"), track=True):
     """Copy imported ratings onto the matching titles in your Plex library.
     mode "fill" only rates titles that have no Plex rating; "overwrite" also replaces different ones."""
     mode = mode or config.RATINGS_TO_PLEX
@@ -255,7 +282,8 @@ def push_ratings_to_plex(mode=None, sources=("letterboxd", "trakt")):
         return 0, 0
     plex = Plex(config.PLEX_URL, config.PLEX_TOKEN)
     done = failed = 0
-    state["total"] = len(todo)
+    if track:
+        state["total"] = len(todo)
     for k, plex_key, rating, title in todo:
         try:
             plex.rate(plex_key, rating)
@@ -264,7 +292,8 @@ def push_ratings_to_plex(mode=None, sources=("letterboxd", "trakt")):
         except Exception as e:
             log.warning("could not rate %s in Plex: %s", title, e)
             failed += 1
-        state["done"] = done + failed
+        if track:
+            state["done"] = done + failed
     return done, failed
 
 

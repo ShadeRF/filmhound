@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import secrets
+import threading
 import time
 
 from fastapi import Request
@@ -46,18 +47,54 @@ def _key():
 
 def make_token(user):
     exp = int(time.time()) + DAYS * 86400
-    body = f"{user}|{exp}"
+    body = f"{user}|{exp}|{secrets.token_hex(8)}"   # the random part tells sessions apart, so one can be signed out
     sig = hmac.new(_key(), body.encode(), hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode(f"{body}|{sig}".encode()).decode()
 
 
+def _parts(token):
+    """(signed text, user, expiry, signature). Sessions made before 0.12 have no random part; they still work."""
+    body, sig = base64.urlsafe_b64decode(token.encode()).decode().rsplit("|", 1)
+    user, exp = body.split("|")[:2]
+    return body, user, int(exp), sig
+
+
 def valid(token):
     try:
-        user, exp, sig = base64.urlsafe_b64decode(token.encode()).decode().rsplit("|", 2)
-        good = hmac.new(_key(), f"{user}|{exp}".encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig.encode(), good.encode()) and int(exp) > time.time() and user == config.AUTH_USERNAME
+        body, user, exp, sig = _parts(token)
+        good = hmac.new(_key(), body.encode(), hashlib.sha256).hexdigest()
+        return (hmac.compare_digest(sig.encode(), good.encode()) and exp > time.time() and user == config.AUTH_USERNAME
+                and sig not in _signed_out())
     except Exception:   # a cookie that isn't ours, however it's malformed
         return False
+
+
+# Sessions signed out before they expired, kept until they would have expired anyway.
+_out = None
+_out_lock = threading.Lock()
+
+
+def _signed_out():
+    global _out
+    if _out is None:
+        from . import db
+        _out = {s: e for s, e in (db.get_meta("signed_out") or {}).items() if e > time.time()}
+    return _out
+
+
+def sign_out(token):
+    """Make this session unusable from now on, even if a copy of its cookie was taken."""
+    try:
+        _, _, exp, sig = _parts(token)
+    except Exception:
+        return
+    from . import db
+    with _out_lock:
+        out = _signed_out()
+        out[sig] = exp
+        for s in [s for s, e in out.items() if e <= time.time()]:
+            del out[s]
+        db.set_meta("signed_out", dict(out))
 
 
 def set_cookie(response, request, user):
@@ -90,11 +127,7 @@ button{width:100%;background:#e8b04b;color:#1a1408;border:0;border-radius:8px;pa
 <input name="username" placeholder="Username" autocomplete="username" autofocus required>
 <input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
 <div class="err" id="e"></div><button>Sign in</button></form>
-<script>
-document.getElementById("f").onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));
-const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(d)});
-if(r.ok)location.href="/";else document.getElementById("e").textContent="Wrong username or password";};
-</script></body></html>"""
+<script src="/static/login.js"></script></body></html>"""
 
 
 def login_page():

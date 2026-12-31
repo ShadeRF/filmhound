@@ -1,9 +1,12 @@
 name: Tests
 
-# Runs the tests on every pull request, so Dependabot updates show a pass or fail before they're merged.
+# Runs the tests on every pull request (so Dependabot updates show a pass or fail before they're merged)
+# and on every push to main, so a problem shows up right away rather than at the next nightly build.
 # (Builds run the same tests themselves before publishing: see docker.yml.)
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -16,7 +19,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
       - name: Run the tests on the same Python the image uses

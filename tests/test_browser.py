@@ -4,6 +4,7 @@ Needs Playwright and Google Chrome: pip install playwright. Skipped when either 
 which sets REQUIRE_BROWSER=1 so these can never be skipped quietly there.
 """
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -42,6 +43,23 @@ class FakePlexAPI:
 
     def machine_id(self):
         return "test-machine"
+
+
+def wait_js(page, check, timeout=5000, arg=None):
+    """Wait until a JavaScript check is true. Like page.wait_for_function, which can't run under the app's
+    security policy (it evaluates the check with eval inside the page)."""
+    is_fn = re.match(r"\s*(async\s+)?(\([^)]*\)|\w+)\s*=>|\s*function\b", check)
+    fn = check if is_fn else f"() => ({check})"
+    end = time.time() + timeout / 1000
+    while True:
+        try:
+            if page.evaluate(fn) if arg is None else page.evaluate(fn, arg):
+                return
+        except PlaywrightError:   # the page is navigating: check again once it has loaded
+            pass
+        if time.time() > end:
+            raise AssertionError(f"timed out waiting for: {check}")
+        time.sleep(0.05)
 
 
 def _free_port():
@@ -680,7 +698,7 @@ def test_row_arrows_scroll_on_every_page(page):
     row = page.locator("#homeRows .hwrap").first
     row.hover()
     row.locator(".scroll-btn.r").click()
-    page.wait_for_function("document.querySelector('#homeRows .hscroll').scrollLeft > 0")
+    wait_js(page, "document.querySelector('#homeRows .hscroll').scrollLeft > 0")
     go(page, "gaps")   # Finish what you started builds its rows with the same arrows
     assert page.evaluate("loadGaps.toString().includes('scroll-btn r')")
 

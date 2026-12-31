@@ -77,21 +77,31 @@ class Syncer:
         todo = [k for k in keys if stale(k)]
         done = 0
         if todo:
+            # Lookups wait here in memory and are written 25 at a time, each group in one quick write. A write is
+            # never left open while waiting for TMDB, which would block ratings and hides in the meantime.
+            pending = []
+
+            def flush():
+                for k, d in pending:
+                    db.tmdb_put(k, d)
+                db.commit()
+                pending.clear()
             with ThreadPoolExecutor(max_workers=config.TMDB_WORKERS) as ex:
                 futs = {ex.submit(tmdb.details, k): k for k in todo}
                 for f in as_completed(futs):
                     k = futs[f]
                     try:
                         d = f.result()
-                        db.tmdb_put(k, d)
-                        db.commit()   # straight away: an open write would block ratings and hides until the next lookup returns
+                        pending.append((k, d))
                         have[k] = (d, time.time())
                     except Exception as e:  # keep going on single failures
                         log.warning("TMDB %s failed: %s", k, e)
                     done += 1
+                    if len(pending) >= 25:
+                        flush()
                     if done % 50 == 0:
                         self._step(label, f"{done}/{len(todo)}")
-            db.commit()
+            flush()
         return {k: v[0] for k, v in have.items()}
 
     # ------------------------------------------------------------ public
@@ -103,15 +113,22 @@ class Syncer:
                 db.set_meta(name, [])
 
     def start(self, full=True):
-        if self.state["running"]:
+        """Start a sync in the background. False when one is already running. The lock is taken here, before
+        saying yes, so a re-score starting at the same moment can't make a "started" sync quietly do nothing."""
+        if not self.lock.acquire(blocking=False):
             return False
-        t = threading.Thread(target=self.run, args=(full,), daemon=True)
-        t.start()
+        self.state.update(running=True, error=None)
+        threading.Thread(target=self._run_locked, args=(full,), daemon=True).start()
         return True
 
     def run(self, full=True):
+        """Sync now, in this thread (tests, and anything that wants to wait for it)."""
         if not self.lock.acquire(blocking=False):
             return
+        self._run_locked(full)
+
+    def _run_locked(self, full):
+        """The sync itself. The caller holds self.lock; it's released at the end."""
         self.state.update(running=True, error=None)
         try:
             if full:
@@ -224,7 +241,7 @@ class Syncer:
         if config.RATINGS_TO_PLEX in ("fill", "overwrite"):
             try:
                 self._step("Copying ratings to Plex")
-                imports.push_ratings_to_plex()
+                imports.push_ratings_during_sync()
             except Exception as e:
                 log.warning("Copying ratings to Plex failed (continuing): %s", e)
 

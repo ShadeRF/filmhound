@@ -8,6 +8,7 @@ scored picks is filtered out.
 """
 import itertools
 import json
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -129,7 +130,7 @@ def excluded_keys(media):
     def build():
         keys = set(db.library_map()) | set(db.feedback())
         keys |= set(db.recs_map(media))
-        for m in ("seerr_block", "seerr_requested", "radarr_ids", "sonarr_keys"):
+        for m in db.EXCLUSION_META:
             keys |= set(db.get_meta(m, []))
         return keys
     return db.cached(("excluded", media), build)
@@ -184,6 +185,10 @@ def _score_batch(media, keys, collab_info, tmdb, f, label=None):
     return out
 
 
+# what more() hands back: "d:<collab>:<key>" or "s:<round>.<stream>"
+CURSOR = re.compile(r"d:(inf|-?\d+(\.\d+)?(e[-+]?\d+)?):-?\d+|s:\d+\.\d+")
+
+
 def more(media, f, cursor):
     """Endless scored feed. Returns (items, next_cursor, done).
 
@@ -225,6 +230,7 @@ def more(media, f, cursor):
         return [], cursor, True
     base = filter_params(media, f, gmap)
     rnd, si = (int(x) for x in cursor[2:].split("."))
+    si %= len(sts)   # a cursor from before a sync may count more streams than there are now
     plan = []
     while len(plan) < PAGES_PER_CALL and rnd < MAX_ROUNDS:
         label, sp = sts[si]

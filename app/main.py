@@ -1153,13 +1153,17 @@ def taste_profile(media: str = "movie"):
             groups.append({"id": gid, "title": title, "items": rows})
     seeds = sorted((model.get("seeds") or {}).values(),
                    key=lambda s: (-(s.get("rating") or 0), -(s.get("last_viewed_at") or 0)))[:18]
+    labels = db.get_meta("taste_labels") or {}
+    shown = {t["f"] for g in groups for t in g["items"]}
+    muted_extra = [{"f": f, "label": labels.get(f, f)} for f in config.TASTE_MUTE if f not in shown]
     return _fast({"media": media, "groups": groups, "seeds": seeds,
-                  "muted": list(config.TASTE_MUTE), "boosted": list(config.TASTE_BOOST)})
+                  "muted": list(config.TASTE_MUTE), "muted_extra": muted_extra, "boosted": list(config.TASTE_BOOST)})
 
 
 class TasteAdjust(BaseModel):
     feature: str
     action: str   # mute | boost | reset
+    label: str = ""
 
 
 @app.post("/api/taste/adjust")
@@ -1171,6 +1175,10 @@ def taste_adjust(body: TasteAdjust):
     boosted = [x for x in config.TASTE_BOOST if x != f]
     if body.action == "mute":
         muted.append(f)
+        if body.label:
+            labels = dict(db.get_meta("taste_labels") or {})
+            labels[f] = body.label.strip()[:120]   # shown on the page (escaped); keep it a name, not a novel
+            db.set_meta("taste_labels", labels)
     elif body.action == "boost":
         boosted.append(f)
     config.save({"TASTE_MUTE": muted, "TASTE_BOOST": boosted})

@@ -1082,13 +1082,17 @@ async function loadTaste() {
     const isM = muted.has(t.f), isB = boosted.has(t.f);
     return `<span class="rm" style="${isM ? "opacity:.5;text-decoration:line-through" : isB ? "border-color:var(--accent)" : ""}">
       ${esc(t.label)}
-      <button type="button" data-taste-f="${esc(t.f)}" data-taste-act="${isB ? "reset" : "boost"}" title="${isB ? "Remove boost" : "Boost"}">${isB ? "★" : "↑"}</button>
-      <button type="button" data-taste-f="${esc(t.f)}" data-taste-act="${isM ? "reset" : "mute"}" title="${isM ? "Unmute" : "Mute"}">${isM ? "↺" : "×"}</button>
+      <button type="button" data-taste-f="${esc(t.f)}" data-taste-lbl="${esc(t.label)}" data-taste-act="${isB ? "reset" : "boost"}" title="${isB ? "Remove boost" : "Boost"}">${isB ? "★" : "↑"}</button>
+      <button type="button" data-taste-f="${esc(t.f)}" data-taste-lbl="${esc(t.label)}" data-taste-act="${isM ? "reset" : "mute"}" title="${isM ? "Unmute" : "Mute"}">${isM ? "↺" : "×"}</button>
     </span>`;
   };
-  const body = d.groups.length ? d.groups.map(g =>
+  const mutedCard = (d.muted_extra && d.muted_extra.length)
+    ? `<div class="scard" style="margin-bottom:14px"><h3 style="margin:0 0 10px">Muted</h3><div class="chips">${d.muted_extra.map(t =>
+        `<span class="rm" style="opacity:.65;text-decoration:line-through">${esc(t.label)}<button type="button" data-taste-f="${esc(t.f)}" data-taste-act="reset" title="Unmute">↺</button></span>`
+      ).join("")}</div></div>` : "";
+  const body = (d.groups.length || mutedCard) ? d.groups.map(g =>
     `<div class="scard" style="margin-bottom:14px"><h3 style="margin:0 0 10px">${esc(g.title)}</h3><div class="chips">${g.items.map(chip).join("")}</div></div>`
-  ).join("") : `<div class="empty">Run a sync first to build your taste profile.</div>`;
+  ).join("") + mutedCard : `<div class="empty">Run a sync first to build your taste profile.</div>`;
   listShell("Your Taste", "What Filmhound has learned from your library, watch history and ratings. Use ↑ to boost or × to mute any feature.", body,
     `<div class="lib-tools"><button class="btn primary" data-go-tonight>What should I watch tonight?</button></div>`);
 }
@@ -1119,7 +1123,7 @@ $("listBody").addEventListener("click", async e => {
   const tf = e.target.closest("[data-taste-f]");
   if (tf) {
     try {
-      await api("/api/taste/adjust", { method: "POST", body: JSON.stringify({ feature: tf.dataset.tasteF, action: tf.dataset.tasteAct }) });
+      await api("/api/taste/adjust", { method: "POST", body: JSON.stringify({ feature: tf.dataset.tasteF, action: tf.dataset.tasteAct, label: tf.dataset.tasteLbl || "" }) });
       toast(tf.dataset.tasteAct === "mute" ? "Muted — re-scoring picks" : tf.dataset.tasteAct === "boost" ? "Boosted — re-scoring picks" : "Reset — re-scoring picks");
       loadTaste();
     } catch (err) { toast(err.message); }

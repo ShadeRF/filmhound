@@ -323,8 +323,16 @@ def build_model(seeds, soft_neg, details, extra_keys=(), seed_info=None):
             "watched_eps": inf.get("watched_eps"), "total_eps": inf.get("total_eps"),
         }
     model["seeds"] = seed_disp
+    ranked = sorted(model["pos"].items(), key=lambda kv: -kv[1])
+    # Top 200 overall plus top 20 per feature kind so genres/keywords don't crowd out actors, crew and franchises.
+    keep, by_kind = {}, defaultdict(int)
+    for idx, (k, v) in enumerate(ranked):
+        kind = k.split(":", 1)[0]
+        if idx < 200 or by_kind[kind] < 20:
+            keep[k] = v
+            by_kind[kind] += 1
     model["taste"] = [{"f": k, "label": all_labels.get(k, k), "w": round(v, 5)}
-                      for k, v in sorted(model["pos"].items(), key=lambda kv: -kv[1])[:200]]
+                      for k, v in sorted(keep.items(), key=lambda kv: -kv[1])]
     return model
 
 

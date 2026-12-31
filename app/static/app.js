@@ -1721,7 +1721,15 @@ function setMedia(m, reload = true) {
   if (reload) showView(["person", "search", "like"].includes(view) ? "home" : view);
 }
 $("mediaSeg").onclick = e => { const b = e.target.closest("[data-m]"); if (b && b.dataset.m !== media) setMedia(b.dataset.m); };
-function refreshView() { if (view === "home") loadHome(); else if (view === "picks" || view === "library") load(true); else if (view === "watchlist") loadWatchlist(); }
+function refreshView() {
+  if (view === "home") loadHome();
+  else if (view === "picks" || view === "library") load(true);
+  else if (view === "watchlist") loadWatchlist();
+  else if (view === "taste") loadTaste();
+  else if (view === "tonight") loadTonight();
+  else if (view === "gaps") loadGaps();
+  else if (view === "upcoming") loadUpcoming();
+}
 
 
 const APP_SETUP = {
@@ -1932,8 +1940,8 @@ async function poll() {
     if (wasRunning && !s.running) {
       if (s.error) toast("Sync failed: " + s.error);
       // a sync you started reloads the page; a background re-score doesn't yank your scroll position
-      if (userSync || !items.length) refreshView();
-      else if (["home", "picks", "library"].includes(view)) toast("Your picks were updated", { label: "Refresh", fn: refreshView });
+      if (userSync || !items.length || view === "taste") refreshView();
+      else if (["home", "picks", "library", "gaps", "upcoming", "tonight"].includes(view)) toast("Your picks were updated", { label: "Refresh", fn: refreshView });
       userSync = false;
     }
     wasRunning = s.running;

@@ -1,11 +1,13 @@
 name: Publish image
 
 # Releases: push a version tag (git tag v1.2.3 && git push origin v1.2.3). That publishes
-#   ghcr.io/shaderf/filmhound:1.2.3, :1.2 and :latest, so Unraid shows "update available" exactly when you ship one.
+#   ghcr.io/shaderf/filmhound:1.2.3, :1.2 and :latest (and the same on Docker Hub as shaderf/filmhound), so Unraid shows "update available" exactly when you ship one.
 # Nightly: every night, if main has commits the last nightly didn't have, publishes :nightly from main.
 # Edge: run the workflow by hand (Actions tab or `gh workflow run docker.yml`) to publish :edge from main right away,
 #   for testing changes before they're released. Neither touches :latest.
 # Only the newest version tag moves :latest, so building an older tag (or pushing one by accident) can't move it back.
+# Docker Hub: every build is also pushed there once the DOCKERHUB_TOKEN secret is set (a Read, Write, Delete
+#   access token); releases also copy README.md to the Docker Hub page. Without the secret, only GHCR is used.
 # The tests run first on every build, then the browser tests in Chrome; nothing is published if either fails.
 on:
   push:
@@ -92,10 +94,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - if: steps.kind.outputs.skip != 'true'
+        id: hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "on=$([ -n "$DOCKERHUB_TOKEN" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.hub.outputs.on == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          username: shaderf
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - if: steps.kind.outputs.skip != 'true'
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository_owner }}/filmhound
+          images: |
+            ghcr.io/${{ github.repository_owner }}/filmhound
+            name=docker.io/shaderf/filmhound,enable=${{ steps.hub.outputs.on == 'true' }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -113,3 +127,10 @@ jobs:
           build-args: APP_BUILD=${{ steps.kind.outputs.build }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - if: steps.hub.outputs.on == 'true' && steps.kind.outputs.latest == 'true'
+        uses: peter-evans/dockerhub-description@19aa72802ae6730a0c3106ae5a7927a91d2177d4  # v5.0.1
+        with:
+          username: shaderf
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: shaderf/filmhound
+          short-description: "Movie and TV picks from your own Plex, Jellyfin or Emby library, with a reason for every pick"

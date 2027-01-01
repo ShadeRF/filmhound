@@ -8,6 +8,8 @@ name: Publish image
 # Only the newest version tag moves :latest, so building an older tag (or pushing one by accident) can't move it back.
 # Docker Hub: every build is also pushed there once the DOCKERHUB_TOKEN secret is set (a Read, Write, Delete
 #   access token); releases also copy README.md to the Docker Hub page. Without the secret, only GHCR is used.
+# GitHub Releases: each release tag also gets a GitHub Release once its image is published, titled with the
+#   release commit's summary line and using the commit's bullet points as the notes.
 # The tests run first on every build, then the browser tests in Chrome; nothing is published if either fails.
 on:
   push:
@@ -28,6 +30,8 @@ concurrency:   # one build at a time per tag or branch
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      latest: ${{ steps.kind.outputs.latest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -134,3 +138,34 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           repository: shaderf/filmhound
           short-description: "Movie and TV picks from your own Plex, Jellyfin or Emby library, with a reason for every pick"
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          LATEST: ${{ needs.build.outputs.latest == 'true' }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          title="$(git log -1 --format=%s)"
+          {
+            git log -1 --format=%b
+            echo
+            echo "**Images**"
+            echo
+            echo "- \`ghcr.io/shaderf/filmhound:$v\`"
+            echo "- \`shaderf/filmhound:$v\` on Docker Hub"
+          } > "$RUNNER_TEMP/notes.md"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --latest="$LATEST"
+          fi

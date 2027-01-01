@@ -28,7 +28,25 @@ def tls():
     return {"ssl_certfile": cert, "ssl_keyfile": key}
 
 
+def check_data_dir():
+    """Stop with a clear message when the data folder can't be written, instead of a database error later."""
+    d = os.environ.get("DATA_DIR", "/data")
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, ".write-test")
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
+    except OSError as e:
+        who = (f"user {os.getuid()}, group {os.getgid()}" if hasattr(os, "getuid") else "the current user")
+        fix = (f" (for example `chown -R {os.getuid()}:{os.getgid()}` on the folder)" if hasattr(os, "getuid") else "")
+        sys.exit(f"Can't write to the data folder {d}: {e.strerror or e}. The app is running as {who}. "
+                 f"Give that user write access to the folder on the host{fix}, "
+                 "or set PUID and PGID to a user that already has it.")
+
+
 def main():
+    check_data_dir()
     opts = tls()
     print(f"Serving on {'https' if opts else 'http'}://0.0.0.0:{PORT}", flush=True)
     uvicorn.run("app.main:app", host="0.0.0.0", port=PORT, proxy_headers=True,

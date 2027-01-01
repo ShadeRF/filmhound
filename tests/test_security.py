@@ -375,3 +375,17 @@ def test_tls_settings(monkeypatch, tmp_path):
         raise AssertionError("started HTTPS with a missing key")
     except SystemExit as e:
         assert "missing" in str(e)
+
+
+def test_unwritable_data_folder_gives_a_clear_message(monkeypatch, tmp_path):
+    from app import serve
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    serve.check_data_dir()
+    assert (tmp_path / "data").is_dir() and not list((tmp_path / "data").iterdir())
+    (tmp_path / "afile").write_text("x")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "afile" / "data"))   # can't be created on any system
+    try:
+        serve.check_data_dir()
+        raise AssertionError("started with a data folder it can't write to")
+    except SystemExit as e:
+        assert "Can't write to the data folder" in str(e) and "PUID" in str(e)

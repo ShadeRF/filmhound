@@ -46,6 +46,8 @@ So I built my own. Filmhound starts from your Plex library and watch history and
 
 **Unraid:** search for **Filmhound** in Community Apps. Setup is covered in [the Unraid guide](https://github.com/ShadeRF/unraid-templates/blob/main/docs/filmhound.md).
 
+**Synology, QNAP, TrueNAS, Portainer or a Raspberry Pi:** step-by-step instructions are in [the guide for other systems](https://github.com/ShadeRF/unraid-templates/blob/main/docs/other-systems.md).
+
 **Docker anywhere else:**
 
 ```yaml
@@ -64,6 +66,7 @@ services:
 
 Open `http://YOUR-SERVER:8788`. A short setup walkthrough opens on first start: connect Plex, add a TMDB key, and the first sync begins. A Getting started checklist on the home page then points to the optional extras.
 The first sync looks up every title on TMDB; a few thousand titles take a few minutes, and later syncs are quick.
+The same image is on Docker Hub as `shaderf/filmhound`, if your system only searches there.
 The container runs as `99:100` by default (`PUID`, `PGID`, `UMASK` change that).
 
 **Versions:** the end of the image name picks which builds you get.
@@ -72,7 +75,7 @@ The container runs as `99:100` by default (`PUID`, `PGID`, `UMASK` change that).
 |---|---|
 | `:latest` | Stable releases. Recommended. |
 | `:nightly` | Built each night from the newest code, when there's anything new. New features first, and occasionally a bug. |
-| `:0.11.1` or `:0.11` | One exact release (or the newest fix in that line). Use it to stay put or to roll back if a release causes trouble. |
+| `:0.13.0` or `:0.13` | One exact release (or the newest fix in that line). Use it to stay put or to roll back if a release causes trouble. |
 | `:edge` | Test builds, published whenever a change is being tried out, sometimes several times a day. Expect rough edges; only use it if you're helping test. |
 
 Your settings and data carry over when you switch, so you can move between them any time.

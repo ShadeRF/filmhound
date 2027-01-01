@@ -150,6 +150,7 @@ def status():
         "radarr": bool(config.RADARR_URL and config.RADARR_API_KEY),
         "sonarr": bool(config.SONARR_URL and config.SONARR_API_KEY),
         "configured": config.configured(),
+        "media_server": config.MEDIA_SERVER,
         "version": __import__("app").__version__,
         "plex_machine": db.get_meta("plex_machine"),
         "plex_url": config.PLEX_URL,

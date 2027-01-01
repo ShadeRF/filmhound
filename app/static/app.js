@@ -467,6 +467,7 @@ function starHover(st) {
 const starText = r10 => { const v = Math.round(r10 || 0); return "★".repeat(Math.floor(v / 2)) + (v % 2 ? "½" : ""); };
 function plexLink(r) {
   const s = lastStatus;
+  if (s.media_server && s.media_server !== "plex") return null;
   if (!r.plex_key || !s.plex_url || !s.plex_machine) return null;
   if (!webUrl(s.plex_url)) return null;
   return `${s.plex_url}/web/index.html#!/server/${encodeURIComponent(s.plex_machine)}/details?key=${encodeURIComponent("/library/metadata/" + r.plex_key)}`;
@@ -804,7 +805,7 @@ function libHead() {
     <div><h2>Your Library</h2><p class="muted">${n ? `${n.toLocaleString()} ${media === "tv" ? (n === 1 ? "show" : "shows") : (n === 1 ? "movie" : "movies")} you own but haven't watched, best for you first. The collection takes the top ones and replaces the one made last time.` : ""}</p></div>
     ${n ? `<div class="lib-tools"><label class="inline">Collection size <select id="collN">${sizes.map(x =>
       `<option value="${x}" ${x === chosen ? "selected" : ""}>${x === n ? `All ${x}` : x}</option>`).join("")}</select></label>
-    <button class="btn primary" id="pushColl" title="Makes (or replaces) a collection in Plex so these show up on your TV">Make Plex collection</button></div>` : ""}
+    ${!lastStatus.media_server || lastStatus.media_server === "plex" ? `<button class="btn primary" id="pushColl" title="Makes (or replaces) a collection in Plex so these show up on your TV">Make Plex collection</button>` : ""}</div>` : ""}
   </div>`;
 }
 document.addEventListener("change", e => { if (e.target.id === "collN") store.set("collSize", e.target.value); });
@@ -1848,7 +1849,7 @@ function renderSetup() {
   let body = "";
   if (id === "welcome") {
     body = `<h1>Welcome to ${APP_SETUP.name}</h1><p class="lead">${APP_SETUP.intro}</p>
-      <p class="muted">Setup takes a couple of minutes: ${APP_SETUP.requiredText}, then a few optional extras that make your picks better.</p>
+      <p class="muted">Setup takes a couple of minutes: ${APP_SETUP.requiredText}, then a few optional extras that make your picks better. Using Jellyfin or Emby? <a href="#/settings">Open Settings</a> to pick your media server.</p>
       <div class="wz-actions"><span></span><button class="btn primary" data-wz="next">Get started</button></div>
       <p class="muted wz-skip">Rather do it yourself? <a href="#/settings">Go to Settings</a></p>`;
   } else if (APP_SETUP.required.includes(id)) {

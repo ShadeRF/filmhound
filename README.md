@@ -7,7 +7,7 @@
   </picture>
 </p>
 
-Self-hosted movie and TV recommendations built from **your** Plex library and watch history.
+Self-hosted movie and TV recommendations built from **your** Plex, Jellyfin or Emby library and watch history.
 Browse picks, see why each one was picked, and send what you want to Radarr, Sonarr or Seerr.
 Nothing is ever requested automatically.
 
@@ -79,17 +79,18 @@ Your settings and data carry over when you switch, so you can move between them 
 
 ## What you need
 
-- A Plex server with movie or TV libraries, and its token (Plex Web → any title → ⋯ → Get Info → View XML; the token is the `X-Plex-Token=` value in the address)
+- A Plex, Jellyfin or Emby server with movie or TV libraries (for Plex: Plex Web → any title → ⋯ → Get Info → View XML; the token is the `X-Plex-Token=` value in the address. For Jellyfin or Emby: Dashboard → API Keys)
 - A free TMDB API key from [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api)
-- Optional: Seerr (Overseerr or Jellyseerr), Radarr, Sonarr, Letterboxd, Trakt
+- Optional: Seerr (Overseerr or Jellyseerr), Radarr, Sonarr, Letterboxd, Trakt, Discord / ntfy / Pushover alerts
 
 ## What's in it
 
 - **For You:** *Top picks*, *Because you watched…*, *Because you have…*, themed rows (*More neo-noir*, a director you return to), *Streaming on your services*, *Already in your library, not watched yet*, *Finish what you started* (missing films from collections you own, and from directors and actors you collect), *Coming soon for you* (unreleased movies and shows that fit your taste), *Hidden gems*, *Recent releases* and *Classics*. Movies and TV each get their own.
 - **All Picks:** every scored pick with filters for genres (in or out), years, rating, runtime, language, network and your streaming services. It keeps scoring deeper as you scroll.
-- **Up next:** *Collections* and *Coming soon*. *Collections* is *Finish what you started*: films missing from collections you own, from directors you collect, and from actors you collect (top-billed in five or more of your films; you see their other leading roles). Movies only. Nearly finished ones come first, and each says how many you've already requested or marked not interested. *Coming soon* lists unreleased movies and shows that fit your taste.
+- **Up next:** *Collections*, *Coming soon* and *Tonight's Pick*. *Collections* is *Finish what you started*: films missing from collections you own, from directors you collect, and from actors you collect (top-billed in five or more of your films; you see their other leading roles). Movies only. Nearly finished ones come first, and each says how many you've already requested or marked not interested. *Coming soon* lists unreleased movies and shows that fit your taste. *Tonight's Pick* shuffles a quick handful of matches by source and length, and lets you **Blend two titles** to find something halfway between two movies or shows.
+- **Your Taste:** inspect the directors, actors, writers, crew, genres, themes, franchises, decades and languages shaping your picks, and boost (`↑`) or mute (`×`) any of them.
 - **Your Library:** what you own but haven't watched, ranked by your taste. **Make Plex collection** sends the top ones to Plex; pick how many with *Collection size*.
-- **Watchlist:** titles you've saved, with what you already own filtered out on the home page.
+- **Watchlist:** titles you've saved, with what you already own filtered out on the home page. Optional two-way sync keeps it in step with your Plex cloud Watchlist.
 - **Rate:** rate what you've watched, one title at a time (tap the stars, or press 1–5; hold Shift for a half star, so Shift+4 is 3½). Ratings on titles in Plex are saved to Plex. *Seen any of your picks?* goes through your picks instead; press K for **Seen it** without a rating.
 - **History:** what you've seen and rated, hidden, requested in Seerr or added to Radarr and Sonarr. Restore anything from here.
 - **Title pages:** trailer, where to stream (JustWatch data via TMDB), IMDb and TMDB ratings, cast and crew with photos, and why it was picked. Add to Radarr or Sonarr, request through Seerr (which respects your Seerr blocklist), save to your watchlist, mark **Seen it**, hide, or open *More like this*.
@@ -97,6 +98,8 @@ Your settings and data carry over when you switch, so you can move between them 
 - **Search** for any movie, show or person.
 - **Watch history from elsewhere:** Letterboxd and Trakt, and their ratings can optionally be copied into Plex. For Letterboxd, upload your export once (letterboxd.com → Settings → Data → Export your data) for your full history; after that, your diary feed is read on every sync. The feed alone only has your latest ~50 entries.
 - **Don't learn from:** keep kids' movies, someone else's shows or any genre in your library (*More genres…* lists them all) from shaping your picks. Each Plex library is *Use*, *Own only* (counts as yours, doesn't shape your picks) or *Ignore*, on the Plex card in Settings or during setup.
+- **Plex Home users:** optionally pick a Plex Home or managed user (with PIN support) in Settings → Plex so their watch history and ratings shape picks instead of the server owner's.
+- **Alerts, webhooks & backup:** get Discord, ntfy, Pushover or generic webhook alerts when new Coming Soon picks appear; receive incoming webhooks from Plex, Tautulli, Radarr or Sonarr to update between nightly syncs; and export/restore a compact backup of your settings, feedback and watchlist in Settings → Sync & data.
 - **Settings page** for every connection, with a **Test connection** button for each, and optional sign-in. Saved keys show only their last four characters, and an eye button lets you check what you type. **Reset all feedback** clears the History page in one go.
 
 ## How it picks
@@ -112,7 +115,7 @@ Score = 45% "your titles point here" + 35% taste match + 20% quality. Every pick
 
 | Service | Needed? | Used for |
 |---|---|---|
-| Plex | Yes | Your libraries, watch history and star ratings; ratings and the *Watch Next* collection are written back |
+| Plex, Jellyfin or Emby | Yes (one) | Your libraries, watch history and ratings; Plex also supports writing back ratings, the *Watch Next* collection and two-way Watchlist sync |
 | TMDB | Yes, free key | Recommendations, credits, keywords, trailers, posters, where to stream |
 | IMDb datasets | Automatic, no key | Ratings and vote counts (can be turned off) |
 | Seerr, Radarr, Sonarr | Optional | Requesting and adding titles |

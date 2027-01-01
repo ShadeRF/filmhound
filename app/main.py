@@ -22,9 +22,19 @@ import requests
 
 from . import security, auth, config, db, discover, engine, filters, imports
 
-from .clients import TMDB, UA, APIError, Plex, Radarr, Seerr, Sonarr, key_for, split_key
+from .clients import TMDB, UA, APIError, Jellyfin, Plex, Radarr, Seerr, Sonarr, key_for, media_client, split_key
 from . import sync as sync_mod
 from .sync import Syncer
+
+
+SERVER_NAMES = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby", "navidrome": "Navidrome"}
+
+
+def _media():
+    """The media server picked in Settings. Plex is built here (not in clients) so tests can stand in for it."""
+    if config.MEDIA_SERVER in ("jellyfin", "emby", "navidrome"):
+        return media_client()
+    return Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 security.install_log_redaction()
@@ -232,9 +242,9 @@ def _rate(key, rating, title=None):
     lib = db.library_map().get(key)
     if lib and rating:
         try:
-            Plex(config.PLEX_URL, config.PLEX_TOKEN, user=config.PLEX_USER, pin=config.PLEX_USER_PIN).rate(lib["plex_key"], rating)
+            _media().rate(lib["plex_key"], rating)
         except Exception as e:
-            raise HTTPException(502, f"Couldn't save the rating to Plex: {e}")
+            raise HTTPException(502, f"Couldn't save the rating to {SERVER_NAMES.get(config.MEDIA_SERVER, 'your media server')}: {e}")
         db.set_library_rating(key, rating)
         return "plex"
     db.set_feedback(key, "seen", title, rating=rating, source="filmhound")
@@ -392,7 +402,7 @@ def _ping(url, path, key=None, header="X-Api-Key"):
     return r.json()
 
 
-SECRET_PAIRS = (("PLEX_URL", "PLEX_TOKEN"), ("SEERR_URL", "SEERR_API_KEY"), ("RADARR_URL", "RADARR_API_KEY"), ("SONARR_URL", "SONARR_API_KEY"),)
+SECRET_PAIRS = (("PLEX_URL", "PLEX_TOKEN"), ("JELLYFIN_URL", "JELLYFIN_API_KEY"), ("SEERR_URL", "SEERR_API_KEY"), ("RADARR_URL", "RADARR_API_KEY"), ("SONARR_URL", "SONARR_API_KEY"),)
 
 
 def _guard_secrets(values):
@@ -422,6 +432,15 @@ def test_service(service: str, values: dict):
             found = f"{len(libs)} librar{'y' if len(libs) == 1 else 'ies'}" if libs else "no movie or TV libraries"
             return {"ok": True, "message": f"Connected to {info.get('friendlyName', 'Plex')} v{str(info.get('version', '?')).split('-')[0]} · {found}",
                     "libraries": libs, "users": users}
+        if service == "jellyfin":
+            if not v["JELLYFIN_URL"] or not v["JELLYFIN_API_KEY"]:
+                raise APIError("Enter the Jellyfin/Emby URL and API key")
+            jf = Jellyfin(v["JELLYFIN_URL"], v["JELLYFIN_API_KEY"], user=v["JELLYFIN_USER_ID"])
+            info = jf._get("/System/Info")
+            libs = [{"title": d["title"], "type": d["type"]} for d in jf.all_sections() if d.get("type") in ("movie", "show")]
+            found = f"{len(libs)} librar{'y' if len(libs) == 1 else 'ies'}" if libs else "no movie or TV libraries"
+            return {"ok": True, "message": f"Connected to {info.get('ServerName', 'Jellyfin')} v{info.get('Version', '?')} · {found}",
+                    "libraries": libs}
         if service == "tmdb":
             if not v["TMDB_API_KEY"]:
                 raise APIError("Enter a TMDB key")
@@ -1259,8 +1278,8 @@ async def incoming_webhook(token: str, request: Request):
     raw = await security.read_upload(request, 2 * 1024 * 1024, "Webhook payload too large")
     payload = {}
     if "multipart/form-data" in ctype:
-        # Plex sends multipart/form-data with a JSON "payload" part
-        m = re.search(rb'name="payload"\r?\n\r?\n(.*?)\r?\n--', raw, re.S)
+        # Plex sends multipart/form-data with a JSON "payload" part (often with a Content-Type header line)
+        m = re.search(rb'name="payload"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n(.*?)\r?\n--', raw, re.S)
         if m:
             try:
                 payload = json.loads(m.group(1).decode("utf-8", "replace"))
@@ -1310,3 +1329,129 @@ async def incoming_webhook(token: str, request: Request):
     if changed:
         schedule_rescore()
     return {"ok": True, "event": event, "updated": changed}
+
+
+@app.get("/api/blend")
+def blend_titles(a: int, b: int, media: str = "movie", count: int = 12):
+    """Find titles that sit halfway between two movies or shows (e.g. for watching with someone)."""
+    if media not in ("movie", "tv"):
+        media = "movie"
+    count = max(1, min(count, 24))
+    ka = key_for(media, abs(a))
+    kb = key_for(media, abs(b))
+    from .discover import ensure_details
+    det_ab = ensure_details(TMDB(config.TMDB_API_KEY), [ka, kb]) if config.TMDB_API_KEY else {k: v[0] for k, v in db.tmdb_get_many([ka, kb]).items()}
+    da, db_item = det_ab.get(ka), det_ab.get(kb)
+    if not da or not db_item or da.get("missing") or db_item.get("missing"):
+        raise HTTPException(404, "Couldn't load details for both titles")
+    model = db.get_meta(f"model_{media}") or {"idf": {}, "idf_default": 1.0}
+    fa, la = engine.features(da)
+    fb_f, lb = engine.features(db_item)
+    va = engine.item_vec(model, fa)
+    vb = engine.item_vec(model, fb_f)
+    mid = engine._normalize({k: va.get(k, 0.0) + vb.get(k, 0.0) for k in set(va) | set(vb)})
+    # Candidates: TMDB recs/similar of A and B + our scored recs & unwatched library picks
+    rec_ids = set()
+    for d in (da, db_item):
+        for lst in ("recommendations", "similar"):
+            for it in d.get(lst, [])[:20]:
+                if it.get("id"):
+                    rec_ids.add(key_for(media, it["id"]))
+    pool_map = {r["key"]: r for r in db.recs(media)}
+    for r in db.libpicks(media):
+        pool_map.setdefault(r["key"], r)
+    cand_keys = (set(pool_map) | rec_ids) - {ka, kb}
+    det_cands = {k: v[0] for k, v in db.tmdb_get_many(list(cand_keys)[:1500]).items()}
+    if rec_ids and config.TMDB_API_KEY:
+        missing_rec = [k for k in rec_ids - {ka, kb} if k not in det_cands][:20]
+        if missing_rec:
+            det_cands.update(ensure_details(TMDB(config.TMDB_API_KEY), missing_rec))
+    dismissed = {k for k, v in db.feedback().items() if v.get("action") == "dismissed"}
+    scored = []
+    for k, d in det_cands.items():
+        if k in dismissed or not d or d.get("missing"):
+            continue
+        fc, lc = engine.features(d)
+        vc = engine.item_vec(model, fc)
+        sim_a, sim_b = engine._cos(va, vc), engine._cos(vb, vc)
+        # Geometric-style balance rewards titles close to BOTH A and B, not just one of them
+        sim = engine._cos(mid, vc) + 0.5 * min(sim_a, sim_b) + (0.08 if k in rec_ids else 0.0)
+        if sim <= 0:
+            continue
+        base = pool_map.get(k)
+        rd = d.get("release_date") or ""
+        item = dict(base) if base else {
+            "key": k, "tmdb_id": abs(k), "media": media, "title": d.get("title"),
+            "year": int(rd[:4]) if len(rd) >= 4 else None, "poster_path": d.get("poster_path"),
+            "runtime": d.get("runtime"), "genres": [g["name"] for g in d.get("genres", [])],
+            "tmdb_rating": d.get("vote_average"), "tmdb_votes": d.get("vote_count"),
+        }
+        shared = [lc[fk] for fk in sorted(fc, key=lambda x: -(mid.get(x, 0) * vc.get(x, 0)))
+                  if mid.get(fk, 0) > 0 and not fk.startswith(("y:", "l:"))][:3]
+        item["score"] = round(min(0.99, sim), 4)
+        item["matches"] = shared
+        scored.append((sim, item))
+    scored.sort(key=lambda x: -x[0])
+    return _fast({"a": {"key": ka, "title": da.get("title")}, "b": {"key": kb, "title": db_item.get("title")},
+                  "items": [it for _, it in scored[:count]]})
+
+
+@app.get("/api/backup")
+def export_backup():
+    """Export human-curated data (non-secret settings, feedback, watchlist, don't-learn) as a small JSON file."""
+    from . import __version__
+    saved = config._saved()
+    safe_settings = {k: v for k, v in saved.items() if k in config.FIELDS and not config.FIELDS[k][2]}
+    payload = {
+        "app": config.APP_NAME, "version": __version__, "exported_at": int(time.time()),
+        "settings": safe_settings,
+        "feedback": list(db.feedback().values()),
+        "watchlist": list(db.watchlist().values()),
+        "noseed": list(db.noseed().values()),
+        "taste_labels": db.get_meta("taste_labels") or {},
+    }
+    return Response(json.dumps(payload, indent=2), media_type="application/json",
+                    headers={"Content-Disposition": 'attachment; filename="filmhound-backup.json"'})
+
+
+@app.post("/api/backup/restore")
+async def restore_backup(request: Request):
+    raw = await security.read_upload(request, 10 * 1024 * 1024, "Backup file is too large")
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except Exception:
+        raise HTTPException(400, "That doesn't look like a valid backup file")
+    if not isinstance(data, dict) or data.get("app") != config.APP_NAME:
+        raise HTTPException(400, "That backup wasn't created by Filmhound")
+    sets = {k: v for k, v in (data.get("settings") or {}).items()
+            if k in config.FIELDS and not config.FIELDS[k][2] and not k.startswith("AUTH_")}
+    # A backup can't move a saved key to another server: an address whose key isn't in the file is left as it is
+    current = {k: getattr(config, k) for k in config.FIELDS}
+    for pair in SECRET_PAIRS:
+        if pair[0] in sets and security.secret_host_guard({pair[0]: sets[pair[0]]}, current, (pair,)):
+            sets.pop(pair[0])
+    if sets:
+        try:
+            config.save(sets)
+        except ValueError as e:
+            raise HTTPException(400, f"Invalid value in the backup: {e}")
+    restored = {"settings": len(sets), "feedback": 0, "watchlist": 0, "noseed": 0}
+    for row in data.get("feedback") or []:
+        if isinstance(row, dict) and row.get("tmdb_id") and row.get("action"):
+            db.set_feedback(int(row["tmdb_id"]), str(row["action"]), row.get("title"), row.get("rating"), row.get("source"), commit=False)
+            restored["feedback"] += 1
+    db.commit(); db.bump_user()
+    for row in data.get("watchlist") or []:
+        if isinstance(row, dict) and row.get("tmdb_id"):
+            db.set_watchlist(int(row["tmdb_id"]), row.get("title") or "", on=True)
+            restored["watchlist"] += 1
+    for row in data.get("noseed") or []:
+        if isinstance(row, dict) and row.get("tmdb_id"):
+            db.set_noseed(int(row["tmdb_id"]), row.get("title") or "", on=True)
+            restored["noseed"] += 1
+    labels = data.get("taste_labels")
+    if isinstance(labels, dict):
+        db.set_meta("taste_labels", {str(k)[:200]: str(v).strip()[:120] for k, v in labels.items()
+                                     if isinstance(v, str) and v.strip()})
+    schedule_rescore()
+    return {"ok": True, "restored": restored}

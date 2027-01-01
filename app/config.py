@@ -14,10 +14,14 @@ DATA_DIR = os.environ.get("DATA_DIR", "/data")
 
 # name: (type, default, secret)
 FIELDS = {
+    "MEDIA_SERVER": (str, "plex", False),    # plex | jellyfin | emby
     "PLEX_URL": (str, "", False),
     "PLEX_TOKEN": (str, "", True),
     "PLEX_USER": (str, "", False),           # empty = server owner; or a Plex Home user's id or name
     "PLEX_USER_PIN": (str, "", True),        # optional PIN for a protected Plex Home user
+    "JELLYFIN_URL": (str, "", False),        # Jellyfin or Emby server URL
+    "JELLYFIN_API_KEY": (str, "", True),     # Jellyfin or Emby API key
+    "JELLYFIN_USER_ID": (str, "", False),    # optional user name or id (empty = first admin)
     "PLEX_LIBRARIES": (list, [], False),     # empty = every movie and TV library
     "TMDB_API_KEY": (str, "", True),         # v3 key or v4 read token (eyJ...)
     "SEERR_URL": (str, "", False),
@@ -58,7 +62,7 @@ FIELDS = {
     "TMDB_WORKERS": (int, 8, False),
     "TMDB_CACHE_DAYS": (int, 30, False),
 }
-URL_FIELDS = {"PLEX_URL", "SEERR_URL", "RADARR_URL", "SONARR_URL"}
+URL_FIELDS = {"PLEX_URL", "JELLYFIN_URL", "SEERR_URL", "RADARR_URL", "SONARR_URL"}
 
 _lock = threading.Lock()
 _mod = sys.modules[__name__]
@@ -160,6 +164,8 @@ def is_masked(value):
 
 
 def configured():
+    if getattr(_mod, "MEDIA_SERVER", "plex") in ("jellyfin", "emby"):
+        return bool(getattr(_mod, "JELLYFIN_URL") and getattr(_mod, "JELLYFIN_API_KEY") and getattr(_mod, "TMDB_API_KEY"))
     return bool(getattr(_mod, "PLEX_URL") and getattr(_mod, "PLEX_TOKEN") and getattr(_mod, "TMDB_API_KEY"))
 
 

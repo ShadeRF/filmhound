@@ -1096,7 +1096,7 @@ async function loadTaste() {
   listShell("Your Taste", "What Filmhound has learned from your library, watch history and ratings. Use ↑ to boost or × to mute any feature.", body,
     `<div class="lib-tools"><button class="btn primary" data-go-tonight>What should I watch tonight?</button></div>`);
 }
-let tonightOpts = { source: "all", max_runtime: 0 };
+let tonightOpts = { source: "all", max_runtime: 0 }, blendA = null, blendB = null;
 async function loadTonight() {
   const ctl = `<div class="lib-tools" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
     <div class="seg" role="group" aria-label="Where from">
@@ -1109,13 +1109,37 @@ async function loadTonight() {
     </div>
     <button type="button" class="btn primary" data-tn-shuffle>Shuffle picks</button>
   </div>`;
-  listShell("Tonight's Pick", "A quick handful of strong matches for right now.", `<div class="grid">${skeleton(4)}</div>`, ctl);
+  const blender = `<div class="scard" style="margin-bottom:18px"><h3 style="margin:0 0 6px">Blend two titles</h3>
+    <p class="sub" style="margin:0 0 10px">Watching with someone? Type two movies or shows to find picks halfway between them.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input type="text" id="blendQ1" placeholder="First title (e.g. Rear Window)" value="${esc(blendA ? blendA.title : "")}" style="flex:1;min-width:180px">
+      <span class="muted">+</span>
+      <input type="text" id="blendQ2" placeholder="Second title (e.g. Parasite)" value="${esc(blendB ? blendB.title : "")}" style="flex:1;min-width:180px">
+      <button type="button" class="btn primary" data-blend-go>Blend</button>
+    </div><div id="blendRes" style="margin-top:14px"></div></div>`;
+  listShell("Tonight's Pick", "A quick handful of strong matches for right now.", `${blender}<div class="grid">${skeleton(4)}</div>`, ctl);
   const my = ++listSeq; let d;
   try { d = await api(`/api/tonight?media=${media}&source=${tonightOpts.source}&max_runtime=${tonightOpts.max_runtime}&count=4`); }
-  catch (e) { if (my === listSeq) listShell("Tonight's Pick", esc(e.message), "", ctl); return; }
+  catch (e) { if (my === listSeq) listShell("Tonight's Pick", esc(e.message), blender, ctl); return; }
   if (my !== listSeq) return;
   listShell("Tonight's Pick", d.pool ? `Picked from ${d.pool.toLocaleString()} matching titles.` : "Nothing matched those limits.",
-    d.items.length ? gridOf(d.items) : `<div class="empty">Try loosening the length or source filter.</div>`, ctl);
+    blender + (d.items.length ? gridOf(d.items) : `<div class="empty">Try loosening the length or source filter.</div>`), ctl);
+}
+async function runBlend() {
+  const q1 = ($("blendQ1")?.value || "").trim(), q2 = ($("blendQ2")?.value || "").trim();
+  if (!q1 || !q2) { toast("Enter two titles to blend"); return; }
+  const out = $("blendRes"); if (out) out.innerHTML = `<div class="grid">${skeleton(4)}</div>`;
+  try {
+    const [s1, s2] = await Promise.all([api(`/api/search?q=${encodeURIComponent(q1)}`), api(`/api/search?q=${encodeURIComponent(q2)}`)]);
+    const pick1 = (s1.titles || []).find(t => t.media === media) || (s1.titles || [])[0];
+    const pick2 = (s2.titles || []).find(t => t.media === media) || (s2.titles || [])[0];
+    if (!pick1 || !pick2) { toast("Couldn't find both titles on TMDB"); if (out) out.innerHTML = ""; return; }
+    blendA = pick1; blendB = pick2;
+    const d = await api(`/api/blend?a=${pick1.tmdb_id}&b=${pick2.tmdb_id}&media=${media}&count=8`);
+    if (out) out.innerHTML = d.items.length
+      ? `<p class="muted" style="margin:0 0 10px">Halfway between <b>${esc(d.a.title)}</b> and <b>${esc(d.b.title)}</b></p>${gridOf(d.items)}`
+      : `<div class="empty" style="padding:24px">No close matches found in your cache yet.</div>`;
+  } catch (e) { toast(e.message); if (out) out.innerHTML = ""; }
 }
 $("listBody").addEventListener("click", async e => {
   const b = e.target.closest("[data-gk]"); if (b) { gapKind = b.dataset.gk; loadGaps(); return; }
@@ -1131,7 +1155,8 @@ $("listBody").addEventListener("click", async e => {
   }
   const ts = e.target.closest("[data-tn-src]"); if (ts) { tonightOpts.source = ts.dataset.tnSrc; loadTonight(); return; }
   const tr = e.target.closest("[data-tn-rt]"); if (tr) { tonightOpts.max_runtime = +tr.dataset.tnRt; loadTonight(); return; }
-  if (e.target.closest("[data-tn-shuffle]")) { loadTonight(); }
+  if (e.target.closest("[data-tn-shuffle]")) { loadTonight(); return; }
+  if (e.target.closest("[data-blend-go]")) { runBlend(); }
 });
 
 // ---- settings layout helpers (same in Filmhound and Recordhound)
@@ -1310,7 +1335,22 @@ function renderSettings() {
   const traktSet = !!(val("TRAKT_USERNAME") && val("TRAKT_CLIENT_ID"));
   const sections = [
     ["connections", "Connections", setSection("connections", "Connections",
-      `${svcCard("plex")}${svcCard("tmdb")}${svcCard("seerr")}${svcCard("radarr")}${svcCard("sonarr")}`)],
+      `<div class="scard" style="margin-bottom:12px"><div class="field" style="margin:0"><label>Media server ${srcTag("MEDIA_SERVER")}</label>
+        <select data-k="MEDIA_SERVER">
+          <option value="plex" ${val("MEDIA_SERVER") === "plex" ? "selected" : ""}>Plex</option>
+          <option value="jellyfin" ${val("MEDIA_SERVER") === "jellyfin" ? "selected" : ""}>Jellyfin</option>
+          <option value="emby" ${val("MEDIA_SERVER") === "emby" ? "selected" : ""}>Emby</option>
+        </select></div></div>
+      ${svcCard("plex")}
+      ${foldCard("jellyfin", `<img class="svc" src="${fav("jellyfin.org")}" alt=""> Jellyfin / Emby`,
+        pill(!!(val("JELLYFIN_URL") && val("JELLYFIN_API_KEY"))),
+        "Use Jellyfin or Emby instead of Plex (select it under Media server above).", `
+        <div class="field"><label>URL ${srcTag("JELLYFIN_URL")}</label>${input("JELLYFIN_URL", "text", "http://192.168.1.10:8096")}</div>
+        <div class="field"><label>API key ${srcTag("JELLYFIN_API_KEY")}</label>${input("JELLYFIN_API_KEY")}
+          <div class="help">Dashboard → API Keys → create a key for Filmhound.</div></div>
+        <div class="field"><label>User ${srcTag("JELLYFIN_USER_ID")}</label>${input("JELLYFIN_USER_ID", "text", "Leave empty for first admin user")}</div>
+        <div class="testrow"><button class="btn" data-test="jellyfin">Test connection</button><span class="tres" id="tres-jellyfin"></span></div>`)}
+      ${svcCard("tmdb")}${svcCard("seerr")}${svcCard("radarr")}${svcCard("sonarr")}`)],
     ["history", "Watch history", setSection("history", "Watch history", `
       ${foldCard("letterboxd", `<img class="svc" src="${fav("letterboxd.com")}" alt=""> Letterboxd`,
         lbSet && !lbExport ? `<span class="pill warn">Export not uploaded</span>` : pill(lbSet, lbExport ? "Full history" : "Set up"),
@@ -1396,6 +1436,8 @@ function renderSettings() {
       <p class="sub">Last full sync: ${when(st.last_sync)} · IMDb ratings updated: ${when(st.imdb_at)}</p>
       <div class="danger">
         <button class="btn" id="setSync">Sync now</button>
+        <a class="btn" href="/api/backup" download>Export backup</a>
+        <label class="btn">Restore backup<input type="file" id="bkFile" accept=".json" hidden></label>
         <button class="btn" data-maint="refresh-imdb">Refresh IMDb ratings on next sync</button>
         <button class="btn warn" data-maint="clear-cache">Clear TMDB cache</button>
         <span class="resetfb"><button class="btn warn" data-maint="clear-feedback" data-ask>Reset all feedback</button><span class="muted">${st.feedback.toLocaleString()} title${st.feedback === 1 ? "" : "s"}</span></span>
@@ -1623,6 +1665,14 @@ $("settingsBody").addEventListener("click", async e => {
   try { await api("/api/import/" + b.dataset.import, { method: "POST" }); watchImport(); } catch (err) { toast(err.message); }
 });
 $("settingsBody").addEventListener("change", async e => {
+  if (e.target.id === "bkFile" && e.target.files[0]) {
+    try {
+      const r = await fetch("/api/backup/restore", { method: "POST", body: e.target.files[0], headers: { "Content-Type": "application/json", "X-Hound": "1" } });
+      const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.statusText);
+      toast(`Restored ${d.restored.feedback} feedback, ${d.restored.watchlist} watchlist, ${d.restored.settings} settings`); loadSettings();
+    } catch (err) { toast(err.message); }
+    e.target.value = ""; return;
+  }
   if (e.target.id !== "lbFile" || !e.target.files[0]) return;
   const f = e.target.files[0];
   try {

@@ -75,6 +75,12 @@ def test_webhook_token_and_events():
     assert 555 in db.get_meta("radarr_ids", [])
     # an odd token (not plain letters) is a refusal, not a server error
     assert c.post("/api/webhook/caf%C3%A9", json={}).status_code == 403
+    # Real Plex multipart webhook with Content-Type: application/json on the payload part
+    body = (b'--b\r\nContent-Disposition: form-data; name="payload"\r\nContent-Type: application/json\r\n\r\n'
+            b'{"event":"media.scrobble","user":true,"Metadata":{"type":"movie","title":"Casablanca","Guid":[{"id":"tmdb://289"}]}}\r\n--b--\r\n')
+    r2 = c.post(f"/api/webhook/{tok}", content=body, headers={"Content-Type": "multipart/form-data; boundary=b"})
+    assert r2.status_code == 200 and r2.json()["updated"] is True and 289 in db.feedback()
+    db.delete_feedback(289)
     config.save({"WEBHOOK_TOKEN": ""})
 
 
@@ -144,3 +150,62 @@ def test_every_kind_of_taste_feature_has_a_group_on_the_taste_page():
     covered = [pre for _, _, prefixes in m._TASTE_GROUPS for pre in prefixes]
     assert sorted(covered) == sorted(f"{k}:" for k in engine.FEATURE_WEIGHTS), covered
     assert len(covered) == len(set(covered)), "a prefix is in two groups"
+
+
+def test_backup_and_restore():
+    db.set_watchlist(88801, "Backup Movie", on=True)
+    r = c.get("/api/backup")
+    assert r.status_code == 200 and r.json()["app"] == "Filmhound"
+    data = r.content
+    db.set_watchlist(88801, "Backup Movie", on=False)
+    r2 = c.post("/api/backup/restore", content=data, headers={"Content-Type": "application/json", **APP})
+    assert r2.status_code == 200 and 88801 in db.watchlist()
+    db.set_watchlist(88801, "Backup Movie", on=False)
+
+
+def test_blend_two_titles():
+    for tid, title, genres in (
+        (701, "Title A", [{"id": 18, "name": "Drama"}, {"id": 53, "name": "Thriller"}]),
+        (702, "Title B", [{"id": 53, "name": "Thriller"}, {"id": 9648, "name": "Mystery"}]),
+        (703, "Bridge Film", [{"id": 18, "name": "Drama"}, {"id": 53, "name": "Thriller"}, {"id": 9648, "name": "Mystery"}]),
+    ):
+        db.tmdb_put(tid, {"id": tid, "title": title, "release_date": "2020-01-01", "genres": genres, "keywords": [], "cast": [], "crew": []})
+    db.commit()
+    keep_recs = db.recs("movie")
+    db.replace_recs([{"key": 703, "tmdb_id": 703, "media": "movie", "title": "Bridge Film", "score": 0.8}], "movie")
+    try:
+        r = c.get("/api/blend?a=701&b=702&media=movie")
+        assert r.status_code == 200 and r.json()["items"][0]["tmdb_id"] == 703
+    finally:
+        db.replace_recs(keep_recs, "movie")
+
+
+def test_jellyfin_client():
+    from app.clients import Jellyfin
+    jf = Jellyfin("http://jf:8096", "secret-key")
+    responses = {
+        "/Users": [{"Id": "u1", "Name": "Matt", "Policy": {"IsAdministrator": True}}],
+        "/Users/u1/Views": {"Items": [{"Id": "v1", "Name": "Movies", "CollectionType": "movies"}]},
+        "/Users/u1/Items": {"TotalRecordCount": 1, "Items": [{
+            "Id": "m1", "Name": "Rear Window", "ProductionYear": 1954,
+            "ProviderIds": {"Tmdb": "567", "Imdb": "tt0047396"},
+            "UserData": {"Played": True, "PlayCount": 2, "IsFavorite": True},
+        }]},
+    }
+    with patch.object(jf, "_get", side_effect=lambda p, **kw: responses[p]):
+        rows = list(jf.movies())
+        assert len(rows) == 1 and rows[0]["tmdb_id"] == 567 and rows[0]["user_rating"] == 9.0
+
+
+def test_restore_cannot_move_a_saved_key():
+    old_labels = db.get_meta("taste_labels")
+    config.save({"PLEX_URL": "http://tower:32400", "PLEX_TOKEN": "tok-keep"})
+    try:
+        bk = {"app": "Filmhound", "settings": {"PLEX_URL": "http://evil.example:32400", "PLEX_LIBRARIES": ["Films"]},
+              "taste_labels": {"g:18": "  Drama  ", "bad": 5}}
+        r = c.post("/api/backup/restore", json=bk, headers=APP)
+        assert r.status_code == 200 and config.PLEX_URL == "http://tower:32400" and config.PLEX_LIBRARIES == ["Films"]
+        assert db.get_meta("taste_labels") == {"g:18": "Drama"}
+    finally:
+        config.save({"PLEX_URL": "", "PLEX_TOKEN": "", "PLEX_LIBRARIES": []})
+        db.set_meta("taste_labels", old_labels)

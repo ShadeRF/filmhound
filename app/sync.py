@@ -44,8 +44,8 @@ def _friendly_error(e):
 class Syncer:
     def __init__(self, plex_factory=None, tmdb_factory=None, seerr_factory=None, imdb_rows=None,
                  radarr_factory=None, sonarr_factory=None):
-        self.plex_factory = plex_factory or (lambda: Plex(config.PLEX_URL, config.PLEX_TOKEN, config.PLEX_LIBRARIES,
-                                                          config.PLEX_USER, config.PLEX_USER_PIN))
+        from .clients import media_client
+        self.plex_factory = plex_factory or media_client
         self.tmdb_factory = tmdb_factory or (lambda: TMDB(config.TMDB_API_KEY))
         self.seerr_factory = seerr_factory or (lambda: Seerr(config.SEERR_URL, config.SEERR_API_KEY))
         self.imdb_rows = imdb_rows or imdb_ratings_rows
@@ -213,10 +213,10 @@ class Syncer:
                 dedup[m["key"]] = m
         db.replace_library(list(dedup.values()))
         try:
-            db.set_meta("plex_sections", {d["key"]: {"title": d.get("title"), "type": d.get("type")}
-                                          for d in plex._get("/library/sections").get("Directory", [])})
+            secs = plex.all_sections() if hasattr(plex, "all_sections") else plex._get("/library/sections").get("Directory", [])
+            db.set_meta("plex_sections", {d["key"]: {"title": d.get("title"), "type": d.get("type")} for d in secs})
         except Exception as e:
-            log.warning("could not read Plex libraries: %s", e)
+            log.warning("could not read media libraries: %s", e)
         try:
             db.set_meta("plex_machine", plex.machine_id())
         except Exception as e:

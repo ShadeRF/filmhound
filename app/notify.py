@@ -51,6 +51,8 @@ def send(title, lines, items=None, url=None, pushover_token=None, pushover_user=
             target_url = "https://" + target_url
         p = urlparse(target_url)
         host = (p.hostname or "").lower()
+        if p.scheme not in ("http", "https") or not host:
+            raise APIError("Enter an http:// or https:// address")
         if host in ("discord.com", "discordapp.com") and p.path.startswith("/api/webhooks/"):
             _post("Discord", target_url, json={"username": config.APP_NAME, "content": f"**{title}**\n{body}"[:2000]})
             sent.append("Discord")

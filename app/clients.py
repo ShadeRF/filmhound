@@ -269,6 +269,139 @@ def _int(s):
         return None
 
 
+# ======================= Jellyfin / Emby =======================
+
+def _iso_ts(s):
+    if not s:
+        return None
+    try:
+        from datetime import datetime
+        return int(datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp())
+    except Exception:
+        return None
+
+
+class Jellyfin:
+    """Jellyfin or Emby server client with the same interface as Plex."""
+
+    def __init__(self, url, api_key, libraries=None, user=""):
+        if not url or not api_key:
+            raise APIError("Jellyfin/Emby URL and API key must be set")
+        self.url = url.rstrip("/")
+        self.libraries = libraries or []
+        self.user = (user or "").strip()
+        self._uid = None
+        self.s = KeySession()
+        self.s.headers.update({**UA, "Accept": "application/json", "X-Emby-Token": api_key})
+
+    def _get(self, path, **params):
+        r = self.s.get(self.url + path, params=params, timeout=60)
+        if r.status_code in (401, 403):
+            raise APIError("Jellyfin/Emby rejected the API key")
+        r.raise_for_status()
+        return r.json()
+
+    def users(self):
+        return [{"id": u.get("Id"), "name": u.get("Name") or "", "admin": bool((u.get("Policy") or {}).get("IsAdministrator"))}
+                for u in (self._get("/Users") or []) if u.get("Id")]
+
+    def user_id(self):
+        if self._uid:
+            return self._uid
+        us = self.users()
+        if not us:
+            raise APIError("No users found on Jellyfin/Emby server")
+        if self.user:
+            want = self.user.lower()
+            hit = next((u for u in us if u["id"].lower() == want or u["name"].lower() == want), None)
+            if not hit:
+                raise APIError(f"Couldn't find Jellyfin/Emby user '{self.user}'")
+            self._uid = hit["id"]
+        else:
+            hit = next((u for u in us if u["admin"]), us[0])
+            self._uid = hit["id"]
+        return self._uid
+
+    def all_sections(self):
+        uid = self.user_id()
+        out = []
+        for it in (self._get(f"/Users/{uid}/Views").get("Items") or []):
+            ct = (it.get("CollectionType") or "").lower()
+            kind = "movie" if ct == "movies" else "show" if ct == "tvshows" else ct
+            out.append({"key": it["Id"], "title": it.get("Name") or "", "type": kind})
+        return out
+
+    def sections(self, kind):
+        secs = [d for d in self.all_sections() if d.get("type") == kind]
+        if self.libraries:
+            wanted = {n.lower() for n in self.libraries}
+            secs = [d for d in secs if d.get("title", "").lower() in wanted]
+        return secs
+
+    def _items(self, kind, item_type):
+        uid = self.user_id()
+        for sec in self.sections(kind):
+            start, limit = 0, 500
+            while True:
+                d = self._get(f"/Users/{uid}/Items", ParentId=sec["key"], IncludeItemTypes=item_type,
+                              Recursive="true", Fields="ProviderIds,DateCreated,UserData,RecursiveItemCount",
+                              StartIndex=start, Limit=limit)
+                items = d.get("Items") or []
+                for it in items:
+                    it["_section"] = sec["key"]
+                    yield it
+                start += len(items)
+                if not items or start >= (d.get("TotalRecordCount") or 0):
+                    break
+
+    def _to_row(self, m, media):
+        pids = m.get("ProviderIds") or {}
+        ud = m.get("UserData") or {}
+        rating = ud.get("Rating")
+        if rating is None and ud.get("IsFavorite"):
+            rating = 9.0
+        views = ud.get("PlayCount") or (1 if ud.get("Played") else 0)
+        if media == "tv":
+            total_eps = m.get("RecursiveItemCount") or 0
+            unplayed = ud.get("UnplayedItemCount")
+            views = max(0, total_eps - unplayed) if unplayed is not None and total_eps else (total_eps if ud.get("Played") else 0)
+        else:
+            total_eps = None
+        return {
+            "media": media, "plex_key": m.get("Id"), "title": m.get("Name"),
+            "year": m.get("ProductionYear"), "view_count": views, "leaf_count": total_eps,
+            "last_viewed_at": _iso_ts(ud.get("LastPlayedDate")), "user_rating": rating,
+            "added_at": _iso_ts(m.get("DateCreated")), "section": m.get("_section"),
+            "tmdb_id": _int(pids.get("Tmdb")), "imdb_id": pids.get("Imdb"), "tvdb_id": _int(pids.get("Tvdb")),
+        }
+
+    def movies(self):
+        for m in self._items("movie", "Movie"):
+            yield self._to_row(m, "movie")
+
+    def shows(self):
+        for m in self._items("show", "Series"):
+            yield self._to_row(m, "tv")
+
+    def machine_id(self):
+        return ""   # only Plex has a machine id; an empty one keeps "Open in Plex" links hidden
+
+    def rate(self, item_id, rating):
+        uid = self.user_id()
+        if rating and float(rating) >= 7:
+            self.s.post(f"{self.url}/Users/{uid}/FavoriteItems/{item_id}", timeout=30).raise_for_status()
+        else:
+            self.s.delete(f"{self.url}/Users/{uid}/FavoriteItems/{item_id}", timeout=30).raise_for_status()
+
+
+def media_client():
+    """Return the active media server client (Plex, Jellyfin or Emby) from current config."""
+    from . import config
+    if config.MEDIA_SERVER in ("jellyfin", "emby"):
+        return Jellyfin(config.JELLYFIN_URL, config.JELLYFIN_API_KEY, config.PLEX_LIBRARIES, config.JELLYFIN_USER_ID)
+    return Plex(config.PLEX_URL, config.PLEX_TOKEN, config.PLEX_LIBRARIES, config.PLEX_USER, config.PLEX_USER_PIN)
+
+
 # ======================= TMDB =======================
 
 class TMDB:

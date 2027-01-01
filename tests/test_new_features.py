@@ -209,3 +209,11 @@ def test_restore_cannot_move_a_saved_key():
     finally:
         config.save({"PLEX_URL": "", "PLEX_TOKEN": "", "PLEX_LIBRARIES": []})
         db.set_meta("taste_labels", old_labels)
+
+
+def test_restore_skips_access_settings():
+    before = config.ALLOWED_HOSTS
+    bk = {"app": "Filmhound", "settings": {"ALLOWED_HOSTS": "evil.example", "TRAKT_USERNAME": "someone"}}
+    old_trakt = config.TRAKT_USERNAME
+    assert c.post("/api/backup/restore", json=bk, headers=APP).status_code == 200
+    assert config.ALLOWED_HOSTS == before and config.TRAKT_USERNAME == old_trakt
